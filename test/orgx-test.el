@@ -682,7 +682,7 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
       (orgx-global-mode -1))))
 
 (ert-deftest orgx-global-mode-defers-capture-and-agenda-test ()
-  "Prepare capture and agenda immediately before their first invocation."
+  "Restore capture and agenda registration before every invocation."
   (let ((orgx-global-mode nil)
         (orgx--setup-done nil)
         (orgx-setup-hook nil)
@@ -711,11 +711,12 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
             (org-agenda)
             (org-agenda)
             (should (equal (reverse events)
-                           '(capture-setup capture capture agenda-setup agenda agenda))))
+                           '(capture-setup capture capture-setup capture
+                             agenda-setup agenda agenda-setup agenda))))
         (orgx-global-mode -1)))))
 
 (ert-deftest orgx-global-mode-prepares-capture-before-shell-test ()
-  "Opening `orgx-capture-shell' triggers first-time capture template setup."
+  "Opening `orgx-capture-shell' restores capture templates on each use."
   (let ((orgx-global-mode nil)
         (orgx--setup-done nil)
         (orgx-setup-hook nil)
@@ -730,7 +731,8 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
             (should-not events)
             (orgx-capture-shell)
             (orgx-capture-shell)
-            (should (equal (reverse events) '(capture-setup shell shell))))
+            (should (equal (reverse events)
+                           '(capture-setup shell capture-setup shell))))
         (orgx-global-mode -1)))))
 
 (ert-deftest orgx-capture-prepares-templates-before-selection-test ()

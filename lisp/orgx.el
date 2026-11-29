@@ -1131,19 +1131,23 @@ Return t on success, or signal `user-error' describing a collision."
   (setq orgx-global--saved-settings nil))
 
 (defun orgx--setup-capture-once (&rest _)
-  "Prepare capture templates before the first capture."
-  (orgx-capture-setup-standard-templates)
-  (advice-remove 'org-capture #'orgx--setup-capture-once)
-  (advice-remove 'orgx-capture #'orgx--setup-capture-once)
-  (advice-remove 'orgx-capture-shell #'orgx--setup-capture-once)
-  (advice-remove 'orgx-capture-shell-toggle #'orgx--setup-capture-once)
-  (remove-hook 'org-capture-mode-hook #'orgx--setup-capture-once))
+  "Restore capture templates before each capture entry point.
+Keep registration installed so later settings changes and newly loaded
+Denote integrations are picked up on the next capture."
+  (require 'orgx-denote)
+  (let ((templates (let (org-capture-templates)
+                     (orgx-capture-setup-standard-templates)
+                     org-capture-templates)))
+    (seq-do (lambda (template)
+              (unless (assoc (car template) org-capture-templates)
+                (setq org-capture-templates
+                      (append org-capture-templates (list template)))))
+            templates)))
 
 (defun orgx--setup-agenda-once (&rest _)
-  "Prepare Denote agenda commands before the first agenda."
-  (orgx-denote-setup-agenda-commands)
-  (advice-remove 'org-agenda #'orgx--setup-agenda-once)
-  (remove-hook 'org-agenda-mode-hook #'orgx--setup-agenda-once))
+  "Restore Denote commands before each agenda dispatch."
+  (require 'orgx-denote)
+  (orgx-denote-setup-agenda-commands))
 
 (defun orgx--enable-advice ()
   "Enable orgx advice and link hooks."

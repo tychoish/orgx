@@ -635,6 +635,10 @@ With prefix ARG, scans `org-agenda-files' instead."
   "Register Denote templates into `org-capture-templates'."
   (interactive)
   (when (boundp 'org-capture-templates)
+    (when (or (fboundp 'denote-org-capture)
+              (fboundp 'denote-journal-capture-entry-today))
+      (unless (assoc "d" org-capture-templates)
+        (add-to-list 'org-capture-templates '("d" "denote"))))
     (when (fboundp 'denote-org-capture)
       (add-to-list 'org-capture-templates
                    '("dn" "denote note" plain
