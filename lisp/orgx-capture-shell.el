@@ -34,6 +34,15 @@
 (defvar org-capture-templates)
 (defvar org-directory)
 
+(defcustom orgx-capture-shell-submitted-input-style 'bold
+  "How submitted capture-shell input appears in the transcript.
+Applies to future submissions; editable input and output keep their faces."
+  :type '(radio (const :tag "Bold" bold)
+                (const :tag "Dim" dim)
+                (const :tag "Italic" italic)
+                (const :tag "Plain" plain))
+  :group 'orgx-capture-shell)
+
 (declare-function denote-directory-files "denote")
 (declare-function denote-retrieve-filename-title "denote")
 (declare-function org-datetree-find-date-create "org-datetree" (d &optional keep-restriction))
@@ -1211,6 +1220,18 @@ A doubled trigger is an escape: it captures INPUT with one trigger removed."
   "Send and process INPUT from the comint prompt via PROC.
 A semicolon followed by body text separates the title from the body.
 Use \\`C-j' to insert a literal newline before submitting with RET."
+  (when (and (eq (marker-buffer comint-last-input-start) (current-buffer))
+             (eq (marker-buffer comint-last-input-end) (current-buffer))
+             (< comint-last-input-start comint-last-input-end))
+    (with-silent-modifications
+      (put-text-property
+       comint-last-input-start
+       (- comint-last-input-end (if comint-input-sender-no-newline 0 1))
+       'font-lock-face
+       (pcase orgx-capture-shell-submitted-input-style
+         ('bold 'bold)
+         ('italic 'italic)
+         ('dim 'shadow)))))
   (let* ((trimmed (string-trim input))
          (force orgx-capture-shell--force-form)
          (orgx-capture-shell--status 'ready)
@@ -1474,10 +1495,11 @@ Ignores prompts, slash commands, and short syntax."
 (define-derived-mode orgx-capture-shell-mode comint-mode "orgx-shell"
   "Major mode for the interactive `orgx-capture-shell' REPL.
 \\{orgx-capture-shell-mode-map}"
-  (setq comint-prompt-regexp orgx-capture-shell--prompt-regexp)
-  (setq comint-use-prompt-regexp t)
+  (setq-local comint-prompt-regexp orgx-capture-shell--prompt-regexp)
+  (setq-local comint-use-prompt-regexp t)
+  (setq-local comint-highlight-input nil)
   (setq-local comint-prompt-read-only t)
-  (setq comint-input-sender #'orgx-capture-shell-input-sender)
+  (setq-local comint-input-sender #'orgx-capture-shell-input-sender)
   (setq-local fill-column 80)
   (visual-line-mode 1)
   (add-hook 'completion-at-point-functions #'orgx-capture-shell-org-completion-at-point nil t)

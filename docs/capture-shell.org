@@ -18,6 +18,21 @@ The Orgx Capture Shell (=orgx-capture-shell.el=) provides a continuous, non-moda
 
 * Architecture & Features
 
+** Comint and shell-maker
+
+The capture shell derives directly from Comint.  It handles local Org
+captures synchronously and owns its target selection, capture forms,
+undo stack, and helper restart state.  Shell-maker also builds on
+Comint, but supplies a request/response shell lifecycle that this local
+capture workflow does not currently need.  The capture shell therefore
+keeps Comint as its only shell dependency.
+
+Submitted input is bold by default, visually separating it from capture
+results.  Customize =orgx-capture-shell-submitted-input-style= to choose
+=bold=, =dim=, =italic=, or =plain=.  The choice applies to future
+submissions, including multiline input; editable input remains
+unchanged.
+
 ** 1. Dedicated Popup Window
 The capture shell resides in a buffer named =*orgx-capture-shell*= and is automatically routed to a 15-line bottom popup window via ~display-buffer-alist~:
 #+begin_src elisp
