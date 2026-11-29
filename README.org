@@ -58,6 +58,11 @@ Capture and agenda entry points restore missing integration entries
 after settings resets or deferred package loading.  Capture registration
 preserves existing templates with the same keys.
 
+Denote agenda commands include =df= for notes with active TODOs and =dz=
+for closed notes with unresolved TODOs (including notes tagged =x=).
+Both show one line per note as =[signature] title=, omitting absent
+signatures.  Visit the first unresolved heading using normal agenda
+navigation; redo refreshes the file selection and TODO counts.
 - [[file:docs/cli.org][Orgx CLI & Terminal REPL]]: Guide to the native Rust CLI binary, single-shot capture, Sprite protocol connection, and Reedline terminal REPL.
 - [[file:docs/refile-agent.org][Refile to Agent Shell]]: Send an Org subtree to an agent-shell queue from =org-refile=.
 - [[file:docs/refile-denote.org][Refile to Denote]]: Refile Org subtrees to Denote notes from =org-refile=.

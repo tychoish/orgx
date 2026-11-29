@@ -171,6 +171,11 @@ execution_status/status of complete/executed/closed or tags :x:/:done:."
   "Return all denote files that are not closed, completed, or tagged x."
   (seq-remove #'orgx-denote-file-completed-p (orgx-denote-files)))
 
+(defun orgx-denote-closed-files ()
+  "Return closed Denote files, including notes tagged x.
+Computed on each call so agenda redo picks up newly closed notes."
+  (seq-filter #'orgx-denote-file-completed-p (orgx-denote-files)))
+
 (defun orgx-denote-composite-files ()
   "Return files to include in the denote composite agenda view.
 When `orgx-denote-agenda-suppress-completed' is non-nil,
@@ -433,9 +438,10 @@ Returned plist has keys :file, :name, :title, :signature, :marker,
 
 ;;;###autoload
 (defun orgx-denote-agenda-todo-files-view (&optional match)
-  "Render an `org-agenda' view listing files with active TODOs by file name.
+  "Render an `org-agenda' view listing files with active TODOs by title.
 Scans `org-agenda-files' and inserts one line per file that has at
-least one non-done TODO heading, sorted by file name.  MATCH is
+least one non-done TODO heading, sorted by file name.  A signature,
+when present, appears before the title in brackets.  MATCH is
 accepted for compatibility with `org-agenda-custom-commands' and ignored."
   (org-agenda-prepare "Denote Todo Files")
   (let* ((files (org-agenda-files nil 'ifmode))
@@ -447,15 +453,19 @@ accepted for compatibility with `org-agenda-custom-commands' and ignored."
                                      'face 'org-agenda-structure)))
     (let ((inhibit-read-only t))
       (org-agenda--insert-overriding-header default-header)
-      (dolist (entry entries)
+      (seq-do
+       (lambda (entry)
         (let* ((file (plist-get entry :file))
-               (name (plist-get entry :name))
                (title (plist-get entry :title))
+                (signature (plist-get entry :signature))
                (marker (plist-get entry :marker))
                (count (plist-get entry :count))
                (states (string-join (plist-get entry :states) ", "))
                (summary (format "(%d: %s)" count states))
-               (line (concat "  " name "  "
+                (line (concat "  "
+                              (when (and signature (not (string-empty-p signature)))
+                                (format "[%s] " signature))
+                              title "  "
                              (propertize summary 'face 'org-todo)
                              "\n")))
           (add-text-properties
@@ -469,6 +479,7 @@ accepted for compatibility with `org-agenda-custom-commands' and ignored."
                  'help-echo (format "%s - %s %s" file title summary))
            line)
           (insert line)))
+       entries)
       (setq org-agenda-redo-command
             `(orgx-denote-agenda-todo-files-view ,match))
       (add-text-properties (point-min) (point-max)
@@ -480,7 +491,7 @@ accepted for compatibility with `org-agenda-custom-commands' and ignored."
 
 ;;;###autoload
 (defun orgx-denote-agenda-todo-files (&optional arg)
-  "Show an agenda list of files with active TODOs sorted by file name.
+  "Show an agenda list of titles with active TODOs sorted by file name.
 By default scans active Denote files via `orgx-denote-composite-files'.
 With prefix ARG, scans `org-agenda-files' instead."
   (interactive "P")
@@ -506,6 +517,10 @@ With prefix ARG, scans `org-agenda-files' instead."
      ,(orgx-denote-agenda-settings "Denote Agenda: All"))
     ("df" "Denote Files with Active TODOs" orgx-denote-agenda-todo-files-view ""
      ,(orgx-denote-agenda-settings "Denote Files with Active TODOs" '(orgx-denote-composite-files)))
+    ("dz" "Closed Denote Files with Unresolved TODOs"
+     orgx-denote-agenda-todo-files-view ""
+     ,(orgx-denote-agenda-settings "Closed Denote Files with Unresolved TODOs"
+                                   '(orgx-denote-closed-files)))
     ("dt" "Denote Agenda Tasks (without agent or questions)"
      ((tags-todo "-agent-question-TODO=\"QUESTION\""
                  ((org-agenda-overriding-header "Denote Agenda"))))

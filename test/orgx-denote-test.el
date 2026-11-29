@@ -724,22 +724,22 @@ it is paired with)."
             (with-current-buffer org-agenda-buffer-name
               (let ((text (buffer-string)))
                 (should (string-match-p "Denote Files with Active TODOs" text))
-                (should (string-match-p "20261119T100000--alpha\\.org" text))
-                (should (string-match-p "20261120T100000--beta\\.org" text))
+                (should (string-match-p "  Alpha  " text))
+                (should (string-match-p "  Beta  " text))
                 (should-not (string-match-p "20261118T100000--done\\.org" text))
                 ;; Alpha sorts before Beta by file name
-                (should (< (string-match "20261119T100000--alpha\\.org" text)
-                           (string-match "20261120T100000--beta\\.org" text)))
+                (should (< (string-match "  Alpha  " text)
+                           (string-match "  Beta  " text)))
                 ;; Marker is attached to the file line
                 (goto-char (point-min))
-                (search-forward "20261119T100000--alpha.org")
+                (search-forward "  Alpha  ")
                 (should (markerp (org-get-at-bol 'org-marker))))))
           ;; Prefix arg in orgx-denote-agenda-todo-files scans org-agenda-files
           (let ((org-agenda-files (list f-other f-done)))
             (orgx-denote-agenda-todo-files '(4))
             (with-current-buffer org-agenda-buffer-name
               (let ((text (buffer-string)))
-                (should (string-match-p "inbox\\.org" text))
+                (should (string-match-p "  Inbox  " text))
                 (should-not (string-match-p "20261118T100000--done\\.org" text))))))
       (dolist (f (list f-b f-a f-done f-other))
         (when-let* ((buf (get-file-buffer f))) (kill-buffer buf)))
