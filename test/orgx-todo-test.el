@@ -21,10 +21,23 @@
     (should (string-match-p "t.*TODO.*TASK" (error-message-string problem)))))
 
 (ert-deftest orgx-todo-duplicate-name-test ()
-  (should-error
+  (should
    (orgx-validate-todo-keywords
     '((sequence "TODO(t)" "|" "DONE(d)")
-      (sequence "OTHER(o)" "|" "DONE(f!)")))
+      (sequence "OTHER(o)" "|" "DONE(f!)")))))
+
+(ert-deftest orgx-todo-shared-state-and-key-test ()
+  (should
+   (orgx-validate-todo-keywords
+    '((sequence "TODO(t)" "|" "IGNORED(g!)")
+      (sequence "QUESTION(q)" "|" "IGNORED(g!)")))))
+
+(ert-deftest orgx-todo-shared-state-key-collision-test ()
+  (should-error
+   (orgx-validate-todo-keywords
+    '((sequence "TODO(t)" "|" "IGNORED(g!)")
+      (sequence "QUESTION(q)" "|" "IGNORED(g!)")
+      (sequence "TASK(g)" "|" "DONE(d!)")))
    :type 'user-error))
 
 (ert-deftest orgx-todo-logging-without-keys-test ()
@@ -47,9 +60,9 @@
             (should (assoc keyword faces))))
         (org-remove-keyword-keys (cdr sequence))))
      orgx-todo-keywords)
-    (should (equal (alist-get "COMPLETE" faces nil nil #'equal)
+    (should (equal (alist-get "INCOMPLETE" faces nil nil #'equal)
                    (alist-get "DONE" faces nil nil #'equal)))
-    (should (equal (alist-get "ABORTED" faces nil nil #'equal)
+    (should (equal (alist-get "ABANDONED" faces nil nil #'equal)
                    (alist-get "CANCELED" faces nil nil #'equal)))))
 
 (provide 'orgx-todo-test)
