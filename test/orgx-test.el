@@ -386,7 +386,7 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
   (should (keymapp orgx-command-map))
   (should (keymapp orgx-mode-map))
   (should (keymapp orgx-global-mode-map))
-  (should (eq orgx-command-map (keymap-lookup orgx-mode-map "C-c o")))
+  (should (eq orgx-local-command-map (keymap-lookup orgx-mode-map "C-c o")))
   (should (eq orgx-command-map (keymap-lookup orgx-global-mode-map "C-c o"))))
 
 (ert-deftest orgx-command-map-keys-test ()

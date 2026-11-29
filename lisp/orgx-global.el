@@ -46,6 +46,7 @@
 (declare-function org-archive-to-archive-sibling "org-archive")
 (declare-function org-store-link "ol")
 (declare-function org-id-store-link "org-id")
+(declare-function org-id-get-create "org-id")
 (declare-function org-insert-link "ol")
 (declare-function org-narrow-to-subtree "org")
 (declare-function org-insert-property-drawer "org")
@@ -70,6 +71,7 @@
 (autoload 'org-capture-goto-last-stored "org-capture" nil t)
 (autoload 'org-capture-refile "org-capture" nil t)
 (autoload 'org-id-store-link "org-id" nil t)
+(autoload 'org-id-get-create "org-id" nil t)
 (autoload 'org-insert-property-drawer "org" nil t)
 (autoload 'org-narrow-to-subtree "org" nil t)
 (autoload 'org-save-all-org-buffers "org" nil t)
@@ -90,28 +92,26 @@
 
 (defvar-keymap orgx-capture-map
   :name "orgx-capture"
-  :doc "Capture commands under C-c o c (orgx-mode).")
-
-(keymap-set orgx-capture-map "c" #'orgx-capture)
-(keymap-set orgx-capture-map "h" #'org-capture)
-(keymap-set orgx-capture-map "p" #'org-capture-goto-last-stored)
-(keymap-set orgx-capture-map "l" #'org-capture-goto-last-stored)
-(keymap-set orgx-capture-map "t" #'orgx-capture-shell-toggle)
-(keymap-set orgx-capture-map "r" #'org-capture-refile)
-(keymap-set orgx-capture-map "w" #'org-capture-refile)
-(keymap-set orgx-capture-map "s" #'orgx-capture-shell)
-(keymap-set orgx-capture-map "x" #'orgx-capture-shell-transient)
+  :doc "Capture commands under C-c o c (orgx-mode)."
+  "c" #'orgx-capture
+  "h" #'org-capture
+  "p" #'org-capture-goto-last-stored
+  "l" #'org-capture-goto-last-stored
+  "t" #'orgx-capture-shell-toggle
+  "r" #'org-capture-refile
+  "w" #'org-capture-refile
+  "s" #'orgx-capture-shell
+  "x" #'orgx-capture-shell-transient)
 
 (defvar-keymap orgx-archive-map
   :name "orgx-archive"
-  :doc "Archive commands under C-c o f (orgx-mode).")
-
-(keymap-set orgx-archive-map "a" (cons "done→sibling" #'orgx-archive-done-tasks-to-archive-sibling))
-(keymap-set orgx-archive-map "e" #'org-cycle-force-archived)
-(keymap-set orgx-archive-map "f" (cons "done→file" #'orgx-archive-done-tasks-to-archive-file))
-(keymap-set orgx-archive-map "t" #'org-archive-set-tag)
-(keymap-set orgx-archive-map "s" (cons "current→sibling" #'org-archive-to-archive-sibling))
-(keymap-set orgx-archive-map "d" (cons "done+archive" #'orgx-mark-done-and-archive))
+  :doc "Archive commands under C-c o f (orgx-mode)."
+  "a" (cons "done→sibling" #'orgx-archive-done-tasks-to-archive-sibling)
+  "e" #'org-cycle-force-archived
+  "f" (cons "done→file" #'orgx-archive-done-tasks-to-archive-file)
+  "t" #'org-archive-set-tag
+  "s" (cons "current→sibling" #'org-archive-to-archive-sibling)
+  "d" (cons "done+archive" #'orgx-mark-done-and-archive))
 
 (defvar-keymap orgx-bulk-map
   :name "orgx-bulk"
@@ -143,35 +143,39 @@
 
 (defvar-keymap orgx-command-map
   :name "org"
-  :doc "Command keymap for orgx commands mounted under C-c o.")
+  :doc "Command keymap for orgx commands mounted under C-c o."
+  "4" #'org-agenda
+  "a" orgx-agenda-map
+  "b" (cons "bulk" orgx-bulk-map)
+  "c" orgx-capture-map
+  "d" #'orgx-insert-date
+  "f" orgx-archive-map
+  "g" orgx-gist-map
+  "h" #'consult-org-heading
+  "j" #'orgx-capture
+  "k" #'org-capture
+  "l" orgx-link-map
+  "m" #'orgx-capture-shell-transient
+  "n" #'org-narrow-to-subtree
+  "o" #'orgx-agenda-files-open
+  "p" #'org-insert-property-drawer
+  "q" #'agent-shell-queue-org-capture-from-heading
+  "r" #'org-refile
+  "s" #'org-save-all-org-buffers
+  "t" #'org-set-tags-command
+  "u" (cons "untagged-in-file" #'orgx-agenda-untagged-in-file)
+  "w" #'widen
+  "x" #'orgx-capture-shell-execute-command
+  "/" #'orgx-agenda-for-file)
 
-(keymap-set orgx-command-map "4" #'org-agenda)
-(keymap-set orgx-command-map "a" orgx-agenda-map)
-(keymap-set orgx-command-map "b" (cons "bulk" orgx-bulk-map))
-(keymap-set orgx-command-map "c" orgx-capture-map)
-(keymap-set orgx-command-map "d" #'orgx-insert-date)
-(keymap-set orgx-command-map "f" orgx-archive-map)
-(keymap-set orgx-command-map "g" orgx-gist-map)
-(keymap-set orgx-command-map "h" #'consult-org-heading)
-(keymap-set orgx-command-map "j" #'orgx-capture)
-(keymap-set orgx-command-map "k" #'org-capture)
-(keymap-set orgx-command-map "l" orgx-link-map)
-(keymap-set orgx-command-map "m" #'orgx-capture-shell-transient)
-(keymap-set orgx-command-map "n" #'org-narrow-to-subtree)
-(keymap-set orgx-command-map "o" #'orgx-agenda-files-open)
-(keymap-set orgx-command-map "p" #'org-insert-property-drawer)
-(keymap-set orgx-command-map "q" #'agent-shell-queue-org-capture-from-heading)
-(keymap-set orgx-command-map "r" #'org-refile)
-(keymap-set orgx-command-map "s" #'org-save-all-org-buffers)
-(keymap-set orgx-command-map "t" #'org-set-tags-command)
-(keymap-set orgx-command-map "u" (cons "untagged-in-file" #'orgx-agenda-untagged-in-file))
-(keymap-set orgx-command-map "w" #'widen)
-(keymap-set orgx-command-map "x" #'orgx-capture-shell-execute-command)
-(keymap-set orgx-command-map "/" #'orgx-agenda-for-file)
+(defvar-keymap orgx-local-command-map
+  :parent orgx-command-map
+  :doc "Org-buffer commands extending the shared Orgx prefix."
+  "i" #'org-id-get-create)
 
 (defvar-keymap orgx-mode-map
   :doc "Buffer-local minor mode keymap activating commands under C-c o."
-  "C-c o" orgx-command-map)
+  "C-c o" orgx-local-command-map)
 
 (defvar-keymap orgx-global-mode-map
   :doc "Global minor mode keymap activating commands under C-c o."

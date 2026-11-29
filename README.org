@@ -50,6 +50,10 @@ settings for top-level tasks, then run
 * Documentation
 
 - [[file:docs/capture-shell.org][Orgx Capture Shell Guide]]: In-depth guide to the non-modal capture shell, target resolution cascade, popup window rules, and slash commands.
+
+In Orgx buffers, =C-c o i= creates or retrieves the current entry's Org
+ID.  This binding is local to =orgx-mode=, not the global prefix.
+
 - [[file:docs/cli.org][Orgx CLI & Terminal REPL]]: Guide to the native Rust CLI binary, single-shot capture, Sprite protocol connection, and Reedline terminal REPL.
 - [[file:docs/refile-agent.org][Refile to Agent Shell]]: Send an Org subtree to an agent-shell queue from =org-refile=.
 - [[file:docs/refile-denote.org][Refile to Denote]]: Refile Org subtrees to Denote notes from =org-refile=.
