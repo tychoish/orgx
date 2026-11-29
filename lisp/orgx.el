@@ -914,7 +914,6 @@ Activates `orgx-command-map' under \\`C-c o'."
   "Enable `orgx-agenda-minor-mode' in the current buffer."
   (orgx-agenda-minor-mode 1))
 
-
 (defun orgx-color (name &optional fallback)
   "Resolve theme color for NAME, falling back to FALLBACK."
   (if (fboundp 'modus-themes-get-color-value)
