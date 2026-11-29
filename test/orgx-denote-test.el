@@ -51,6 +51,7 @@
     (orgx-denote-setup-agenda-commands)
     (should (assoc "d" org-agenda-custom-commands))
     (should (assoc "da" org-agenda-custom-commands))
+    (should (assoc "df" org-agenda-custom-commands))
     (should (assoc "dt" org-agenda-custom-commands))
     (should (assoc "dn" org-agenda-custom-commands))
     (should (assoc "dg" org-agenda-custom-commands))
@@ -663,6 +664,86 @@ it is paired with)."
       (should finished)
       (should observed)
       (should (< observed 4)))))
+
+(ert-deftest orgx-denote-file-active-todos-test ()
+  "Summary plist counts active TODOs, ignores DONE, and sets marker."
+  (let* ((dir (make-temp-file "orgx-todo-files-" t))
+         (f-active (expand-file-name "20261120T100000--active-note.org" dir))
+         (f-done (expand-file-name "20261120T110000--done-note.org" dir))
+         (f-plain (expand-file-name "plain-notes.org" dir))
+         (org-todo-keywords '((sequence "TODO" "INPROGRESS" "|" "DONE"))))
+    (unwind-protect
+        (progn
+          (with-temp-file f-active
+            (insert "#+title: Active Note\n* DONE Finished\n* INPROGRESS Work\n* TODO Next\n"))
+          (with-temp-file f-done
+            (insert "#+title: Done Note\n* DONE Completed\n"))
+          (with-temp-file f-plain
+            (insert "#+title: Plain Org\n* TODO Standalone item\n"))
+          (let ((active-info (orgx-denote--file-active-todos f-active))
+                (plain-info (orgx-denote--file-active-todos f-plain)))
+            (should active-info)
+            (should (equal "20261120T100000--active-note.org" (plist-get active-info :name)))
+            (should (equal "Active Note" (plist-get active-info :title)))
+            (should (= 2 (plist-get active-info :count)))
+            (should (equal '("INPROGRESS" "TODO") (plist-get active-info :states)))
+            (should (markerp (plist-get active-info :marker)))
+            (with-current-buffer (marker-buffer (plist-get active-info :marker))
+              (goto-char (plist-get active-info :marker))
+              (should (looking-at-p "\\* INPROGRESS Work")))
+            (should-not (orgx-denote--file-active-todos f-done))
+            (should plain-info)
+            (should (equal "plain-notes.org" (plist-get plain-info :name)))))
+      (dolist (f (list f-active f-done f-plain))
+        (when-let* ((buf (get-file-buffer f))) (kill-buffer buf)))
+      (delete-directory dir t))))
+
+(ert-deftest orgx-denote-agenda-todo-files-view-test ()
+  "The df agenda view lists files with active TODOs sorted by file name."
+  (let* ((dir (make-temp-file "orgx-agenda-todo-files-" t))
+         (f-b (expand-file-name "20261120T100000--beta.org" dir))
+         (f-a (expand-file-name "20261119T100000--alpha.org" dir))
+         (f-done (expand-file-name "20261118T100000--done.org" dir))
+         (f-other (expand-file-name "inbox.org" dir))
+         (org-todo-keywords '((sequence "TODO" "INPROGRESS" "|" "DONE")))
+         (org-agenda-custom-commands nil))
+    (unwind-protect
+        (progn
+          (with-temp-file f-b
+            (insert "#+title: Beta\n* TODO Task 1\n* INPROGRESS Task 2\n"))
+          (with-temp-file f-a
+            (insert "#+title: Alpha\n* TODO Only task\n"))
+          (with-temp-file f-done
+            (insert "#+title: Done\n* DONE Nothing left\n"))
+          (with-temp-file f-other
+            (insert "#+title: Inbox\n* TODO Non-denote task\n"))
+          (cl-letf (((symbol-function 'orgx-denote-composite-files)
+                     (lambda () (list f-b f-done f-a))))
+            (orgx-denote-setup-agenda-commands)
+            (org-agenda nil "df")
+            (with-current-buffer org-agenda-buffer-name
+              (let ((text (buffer-string)))
+                (should (string-match-p "Denote Files with Active TODOs" text))
+                (should (string-match-p "20261119T100000--alpha\\.org" text))
+                (should (string-match-p "20261120T100000--beta\\.org" text))
+                (should-not (string-match-p "20261118T100000--done\\.org" text))
+                ;; Alpha sorts before Beta by file name
+                (should (< (string-match "20261119T100000--alpha\\.org" text)
+                           (string-match "20261120T100000--beta\\.org" text)))
+                ;; Marker is attached to the file line
+                (goto-char (point-min))
+                (search-forward "20261119T100000--alpha.org")
+                (should (markerp (org-get-at-bol 'org-marker))))))
+          ;; Prefix arg in orgx-denote-agenda-todo-files scans org-agenda-files
+          (let ((org-agenda-files (list f-other f-done)))
+            (orgx-denote-agenda-todo-files '(4))
+            (with-current-buffer org-agenda-buffer-name
+              (let ((text (buffer-string)))
+                (should (string-match-p "inbox\\.org" text))
+                (should-not (string-match-p "20261118T100000--done\\.org" text))))))
+      (dolist (f (list f-b f-a f-done f-other))
+        (when-let* ((buf (get-file-buffer f))) (kill-buffer buf)))
+      (delete-directory dir t))))
 
 (provide 'orgx-denote-test)
 ;;; orgx-denote-test.el ends here

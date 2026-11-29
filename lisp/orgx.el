@@ -73,6 +73,7 @@
 (declare-function orgx-denote-agenda-questions "orgx-denote")
 (declare-function orgx-denote-agenda-composite "orgx-denote")
 (declare-function orgx-denote-agenda-completed-plans "orgx-denote")
+(declare-function orgx-denote-agenda-todo-files "orgx-denote")
 (declare-function orgx-bulk-todo-state "orgx-bulk")
 (declare-function orgx-bulk-done "orgx-bulk")
 (declare-function orgx-bulk-cancel "orgx-bulk")
