@@ -385,6 +385,68 @@ Signal an error carrying the handler's error message on failure."
                                :state "BOGUS"))
                         :error)))))
 
+(ert-deftest orgx-mcp-heading-log-note-test ()
+  "Native log notes stay inside LOGBOOK without changing body or state."
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+                            (seq-do
+                             (lambda (value)
+                               (orgx-mcp-test--call
+                                "org_heading_log_note"
+                                (list :file file :match_property "CUSTOM_ID" :match_value "one"
+                                      :note value)))
+                             '("Design: use native Org logging." "Verified.\n* Untrusted heading"))
+                            (with-current-buffer (find-file-noselect file)
+                              (goto-char (orgx-entry-find-by-property "CUSTOM_ID" "one"))
+                              (should (equal "TODO" (org-get-todo-state)))
+                              (let ((drawers (org-element-map (org-element-parse-buffer) 'drawer
+                                               (lambda (drawer)
+                                                 (when (equal "LOGBOOK" (org-element-property :drawer-name drawer))
+                                                   drawer)))))
+                                (should (= 1 (length drawers)))
+                                (let ((text (buffer-substring-no-properties
+                                             (org-element-property :contents-begin (car drawers))
+                                             (org-element-property :contents-end (car drawers)))))
+                                  (should (string-match-p "Design: use native Org logging" text))
+                                  (should (string-match-p "Verified" text))
+                                  (should (string-match-p "State" text))))
+                              (should (= 3 (length (org-map-entries #'point))))
+                              (should (string-match-p "Body text" (buffer-string)))))
+  (orgx-mcp-test--with-file file "* TODO No drawer\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\n"
+                            (orgx-mcp-test--call
+                             "org_heading_log_note"
+                             (list :file file :match_property "CUSTOM_ID" :match_value "one"
+                                   :note "Started."))
+                            (should (string-match-p ":LOGBOOK:" (orgx-mcp-test--text file)))))
+
+(ert-deftest orgx-mcp-log-note-drawer-overrides-test ()
+  "Execution notes stay in LOGBOOK even with inherited drawer overrides."
+  (seq-do
+   (lambda (drawer)
+     (orgx-mcp-test--with-file
+         file (concat "* Parent\n:PROPERTIES:\n:LOG_INTO_DRAWER: " drawer
+                      "\n:END:\n** TODO Child\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\nBody.\n")
+       (orgx-mcp-test--call
+        "org_heading_log_note"
+        (list :file file :match_property "CUSTOM_ID" :match_value "one"
+              :note "Progress."))
+       (with-current-buffer (find-file-noselect file)
+         (let ((drawers (org-element-map (org-element-parse-buffer) 'drawer
+                         (lambda (element)
+                           (org-element-property :drawer-name element)))))
+           (should (equal drawers '("LOGBOOK")))))))
+   '("nil" "CUSTOM")))
+
+(ert-deftest orgx-mcp-log-note-rejects-drawer-end-test ()
+  "Note text cannot prematurely close the native drawer."
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (let ((before (orgx-mcp-test--text file))
+          (result (orgx-mcp-test--call
+                   "org_heading_log_note"
+                   (list :file file :match_property "CUSTOM_ID" :match_value "one"
+                         :note "Verified.\n  :end:  \noutside"))))
+      (should (plist-get result :error))
+      (should (equal before (orgx-mcp-test--text file))))))
+
 (ert-deftest orgx-mcp-heading-append-note-test ()
   (orgx-mcp-test--with-file f orgx-mcp-test--entry-org
     (orgx-mcp-test--call "org_heading_append_note"

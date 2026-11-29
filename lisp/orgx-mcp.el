@@ -412,6 +412,16 @@ KEYS are the required string arguments.  FILE must be allowed (see
    args '(:state)
    (lambda (pos) (orgx-entry-set-todo (plist-get args :state) pos))))
 
+(mcpkit-register-tool 'org_heading_log_note 'orgx
+  :description "Record execution progress as a native Org log note in the heading's LOGBOOK drawer, preserving its TODO state and body."
+  :input-schema `(:type "object"
+                        :properties (,@orgx-mcp--match-schema
+                                     :note (:type "string" :description "Progress or finding to log"))
+                        :required ["file" "match_property" "match_value" "note"])
+  (orgx-mcp--entry-edit
+   args '(:note)
+   (lambda (pos) (orgx-entry-log-note (plist-get args :note) pos))))
+
 (mcpkit-register-tool 'org_heading_append_note 'orgx
   :description "Append a timestamped bullet note to the body of the heading whose match_property equals match_value, after its drawers; optionally under a child heading."
   :input-schema `(:type "object"

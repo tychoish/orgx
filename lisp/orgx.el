@@ -1330,6 +1330,34 @@ of that title instead, which is created when missing."
       (if (eobp) (insert "\n") (forward-char 1))
       (insert text))))
 
+(defun orgx-entry-log-note (note &optional pos)
+  "Record NOTE in the entry at POS using Org's native LOGBOOK facility.
+Preserve the entry's TODO state and body, and do not open a note editor."
+  (unless (and (stringp note) (not (string-empty-p (string-trim note))))
+    (user-error "Note is empty"))
+  (when (seq-some (lambda (line) (equal (upcase (string-trim line)) ":END:"))
+                 (string-lines note))
+    (user-error "Log note cannot contain a standalone :END: line"))
+  (orgx--with-entry pos
+    (let ((org-log-into-drawer "LOGBOOK")
+          (org-log-note-purpose 'note)
+          (org-log-note-effective-time (current-time))
+          (org-log-note-state nil)
+          (org-log-note-previous-state nil)
+          (org-log-note-marker (point-marker))
+          (org-log-note-return-to (point-marker))
+          (org-log-note-window-configuration (current-window-configuration))
+          (org-log-post-message nil)
+          (org-note-abort nil))
+      (unwind-protect
+          (with-temp-buffer
+            (insert note)
+            (cl-letf (((symbol-function 'org-log-into-drawer)
+                       (lambda () "LOGBOOK")))
+              (org-store-log-note)))
+        (set-marker org-log-note-marker nil)
+        (set-marker org-log-note-return-to nil)))))
+
 (defun orgx-entry-update-in-file (file match-property match-value fn)
   "Visit FILE, call FN at the heading whose MATCH-PROPERTY is MATCH-VALUE, save.
 FN is called with the heading's position.  Prompts are suppressed and the
