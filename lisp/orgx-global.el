@@ -93,7 +93,7 @@
   :doc "Capture commands under C-c o c (orgx-mode).")
 
 (keymap-set orgx-capture-map "c" #'orgx-capture)
-(keymap-set orgx-capture-map "m" #'org-capture)
+(keymap-set orgx-capture-map "h" #'org-capture)
 (keymap-set orgx-capture-map "p" #'org-capture-goto-last-stored)
 (keymap-set orgx-capture-map "l" #'org-capture-goto-last-stored)
 (keymap-set orgx-capture-map "t" #'orgx-capture-shell-toggle)
