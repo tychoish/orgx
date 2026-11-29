@@ -922,9 +922,9 @@ Activates `orgx-command-map' under \\`C-c o'."
 
 (defvar orgx-todo-keywords
   '((sequence "TODO(t)" "INPROGRESS(n!)" "BLOCKED(b!)" "HOLD(h!)" "|"
-              "DONE(d!)" "INCOMPLETE(i@!)" "ABANDONED(f!)" "SKIPPED(s!)" "IGNORED(g!)" "CANCELED(x!)")
+              "DONE(d!)" "INCOMPLETE(i@!)" "SKIPPED(s!)" "CANCELED(x!)")
     (sequence "QUESTION(q)" "CONSIDER(c)" "MUST(m)" "|"
-              "ANSWERED(a@!)" "ACKNOWLEDGED(k!)" "IGNORED(g!)" "REJECTED(r!@)" "DISMISSED(p!)"))
+              "ANSWERED(a@!)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@!)" "SKIPPED(s!)" "REJECTED(r!@)" "DISMISSED(p!)"))
   "Default todo keywords for orgx GTD workflow.")
 
 ;;;###autoload
@@ -978,9 +978,7 @@ Return t on success, or signal `user-error' describing a collision."
       ("HOLD" . (:foreground ,dim))
       ("DONE" . (:foreground ,dim))
       ("INCOMPLETE" . (:foreground ,dim))
-      ("ABANDONED" . (:foreground ,dim))
       ("SKIPPED" . (:foreground ,dim))
-      ("IGNORED" . (:foreground ,dim))
       ("CANCELED" . (:foreground ,dim))
       ("QUESTION" . (:foreground ,cyan :weight bold))
       ("CONSIDER" . (:foreground ,yellow :weight bold))

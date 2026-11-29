@@ -9,7 +9,49 @@
 (require 'orgx)
 
 (ert-deftest orgx-todo-defaults-valid-test ()
-  (should (orgx-validate-todo-keywords)))
+  "Default shortcuts are valid and Org classifies the states correctly."
+  (should (orgx-validate-todo-keywords))
+  (let ((org-todo-keywords orgx-todo-keywords)
+        (org-mode-hook nil))
+    (with-temp-buffer
+      (org-mode)
+      (should (seq-set-equal-p
+               org-not-done-keywords
+               '("TODO" "INPROGRESS" "BLOCKED" "HOLD"
+                 "QUESTION" "CONSIDER" "MUST")
+               #'equal))
+      (should (seq-set-equal-p
+               org-done-keywords
+               '("DONE" "INCOMPLETE" "SKIPPED" "CANCELED" "ANSWERED"
+                 "ACKNOWLEDGED" "REJECTED" "DISMISSED")
+               #'equal))
+      (should-not (member "ABANDONED" org-todo-keywords-1))
+      (should-not (member "IGNORED" org-todo-keywords-1)))))
+
+(ert-deftest orgx-todo-shared-terminal-states-test ()
+  "Tasks and questions can end as INCOMPLETE or SKIPPED in native Org."
+  (let ((org-mode-hook nil)
+        (org-inhibit-logging t))
+    (seq-do
+     (lambda (initial)
+       (let ((org-todo-keywords
+              (seq-filter
+               (lambda (sequence)
+                 (member initial (org-remove-keyword-keys (cdr sequence))))
+               orgx-todo-keywords)))
+         (seq-do
+          (lambda (terminal)
+            (with-temp-buffer
+              (org-mode)
+              (insert "* " initial " Work\n")
+              (goto-char (point-min))
+              (should (equal initial (org-get-todo-state)))
+              (should-not (org-entry-is-done-p))
+              (org-todo terminal)
+              (should (equal terminal (org-get-todo-state)))
+              (should (org-entry-is-done-p))))
+          '("INCOMPLETE" "SKIPPED"))))
+     '("TODO" "QUESTION"))))
 
 (ert-deftest orgx-todo-duplicate-key-test ()
   (let ((problem
@@ -62,8 +104,10 @@
      orgx-todo-keywords)
     (should (equal (alist-get "INCOMPLETE" faces nil nil #'equal)
                    (alist-get "DONE" faces nil nil #'equal)))
-    (should (equal (alist-get "ABANDONED" faces nil nil #'equal)
-                   (alist-get "CANCELED" faces nil nil #'equal)))))
+    (should (equal (alist-get "SKIPPED" faces nil nil #'equal)
+                   (alist-get "CANCELED" faces nil nil #'equal)))
+    (should-not (assoc "ABANDONED" faces))
+    (should-not (assoc "IGNORED" faces))))
 
 (provide 'orgx-todo-test)
 ;;; orgx-todo-test.el ends here
