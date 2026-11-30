@@ -179,7 +179,8 @@
 
 (defvar-keymap orgx-global-mode-map
   :doc "Global minor mode keymap activating commands under C-c o."
-  "C-c o" orgx-command-map)
+  "C-c o" orgx-command-map
+  "M-o" #'orgx-capture-shell-toggle)
 
 (defun orgx-global--ensure-setup (&rest _)
   "Initialize Orgx when an Org buffer, agenda, or capture is used."

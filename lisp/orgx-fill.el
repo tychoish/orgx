@@ -191,16 +191,28 @@ non-nil when the buffer changed."
       (orgx-fill-suppressed-p)
       (apply fn args)))
 
+;; Soft dependency: when `aggressive-fill-paragraph' is in use, its
+;; suppression list is extended so aggressive filling honors this policy.
+(defvar afp-suppress-fill-pfunction-list)
+
 ;;;###autoload
 (define-minor-mode orgx-fill-guard-mode
-  "Apply the orgx fill policy to `orgx-fill-advised-functions'."
+  "Apply the orgx fill policy to `orgx-fill-advised-functions'.
+When `aggressive-fill-paragraph' is loaded, its suppression list is
+extended with `orgx-fill-suppressed-p' as well."
   :global t
   :group 'orgx-fill
   (seq-do (lambda (fn)
             (if orgx-fill-guard-mode
                 (advice-add fn :around #'orgx-fill--ad-guard)
               (advice-remove fn #'orgx-fill--ad-guard)))
-          orgx-fill-advised-functions))
+          orgx-fill-advised-functions)
+  (if orgx-fill-guard-mode
+      (with-eval-after-load 'aggressive-fill-paragraph
+        (add-to-list 'afp-suppress-fill-pfunction-list #'orgx-fill-suppressed-p))
+    (when (boundp 'afp-suppress-fill-pfunction-list)
+      (setq afp-suppress-fill-pfunction-list
+            (remq #'orgx-fill-suppressed-p afp-suppress-fill-pfunction-list)))))
 
 (provide 'orgx-fill)
 ;;; orgx-fill.el ends here

@@ -43,6 +43,7 @@
 (require 'orgx-bulk-buffer)
 (require 'orgx-denote)
 (require 'orgx-fill)
+(require 'orgx-maintenance)
 
 (defvar orgx-mcp-service
   (or (mcpkit-get-service 'orgx)
@@ -363,6 +364,26 @@ buffer is displayed without taking focus."
 
 ;;; Entry editing
 
+(defmacro orgx-mcp--entry-guard (&rest body)
+  "Evaluate BODY, returning structured entry failures and ordinary errors."
+  (declare (indent 0))
+  `(condition-case failure
+       (let ((args (hitl-plan-mcp-denull args)))
+         (ignore args)
+         (cl-labels ((needs-input (&rest _arguments)
+                       (signal 'quit nil)))
+           (cl-letf (((symbol-function 'y-or-n-p) #'needs-input)
+                     ((symbol-function 'yes-or-no-p) #'needs-input)
+                     ((symbol-function 'read-string) #'needs-input)
+                     ((symbol-function 'read-from-minibuffer) #'needs-input)
+                     ((symbol-function 'completing-read) #'needs-input)
+                     ((symbol-function 'read-coding-system) #'needs-input))
+             ,@body)))
+     (orgx-entry-error
+      (list :error (cadr failure) :code (nth 2 failure)))
+     (quit (list :error "Operation requires interactive input" :code "interactive-input"))
+     (error (list :error (error-message-string failure)))))
+
 (defun orgx-mcp--string-args (args keys)
   "Signal an error unless every key in KEYS is a non-empty string in ARGS."
   (dolist (k keys)
@@ -374,7 +395,7 @@ buffer is displayed without taking focus."
   "Run FN on the heading ARGS selects, returning the result plist.
 KEYS are the required string arguments.  FILE must be allowed (see
 `orgx-bulk-file-allowed-p'); file-local variables are ignored."
-  (hitl-plan-mcp--guard
+  (orgx-mcp--entry-guard
     (orgx-mcp--string-args args (append '(:file :match_property :match_value) keys))
     (let* ((file (orgx-bulk--check-file (plist-get args :file)))
            (enable-local-variables nil)
@@ -382,7 +403,10 @@ KEYS are the required string arguments.  FILE must be allowed (see
            (res (orgx-entry-update-in-file
                  file (plist-get args :match_property) (plist-get args :match_value)
                  fn)))
-      (append res (list :status "updated")))))
+      (append res (list :status (cond ((plist-get res :error) "partial-failure")
+                                     ((eq t (plist-get res :blocked)) "blocked")
+                                     ((eq t (plist-get res :partial_failure)) "partial-failure")
+                                     (t "updated")))))))
 
 (defconst orgx-mcp--match-schema
   '(:file (:type "string" :description "Org file containing the heading")
@@ -406,11 +430,20 @@ KEYS are the required string arguments.  FILE must be allowed (see
   :description "Set the TODO state of the heading whose match_property equals match_value."
   :input-schema `(:type "object"
                   :properties (,@orgx-mcp--match-schema
-                               :state (:type "string" :description "TODO keyword, e.g. TODO or DONE"))
+                               :state (:type "string" :description "TODO keyword, e.g. TODO or DONE")
+                               :log_note (:type "string" :description "Required for a transition configured to log a note"))
                   :required ["file" "match_property" "match_value" "state"])
   (orgx-mcp--entry-edit
    args '(:state)
-   (lambda (pos) (orgx-entry-set-todo (plist-get args :state) pos))))
+   (lambda (pos) (orgx-entry-set-todo (plist-get args :state) pos
+                                    (plist-get args :log_note)))))
+
+(mcpkit-register-tool 'org_heading_refresh_statistics 'orgx
+  :description "Refresh native statistics within one unique subtree and its affected parents, then save through buffer hooks."
+  :input-schema `(:type "object" :properties ,orgx-mcp--match-schema
+                  :required ["file" "match_property" "match_value"])
+  (orgx-mcp--entry-edit args nil
+                        (lambda (pos) (orgx-entry-refresh-statistics pos))))
 
 (mcpkit-register-tool 'org_heading_log_note 'orgx
   :description "Record execution progress as a native Org log note in the heading's LOGBOOK drawer, preserving its TODO state and body."
@@ -456,7 +489,7 @@ KEYS are the required string arguments.  FILE must be allowed (see
   :input-schema `(:type "object"
                   :properties ,orgx-mcp--match-schema
                   :required ["file" "match_property" "match_value"])
-  (hitl-plan-mcp--guard
+  (orgx-mcp--entry-guard
     (orgx-mcp--string-args args '(:file :match_property :match_value))
     (let* ((file (orgx-bulk--check-file (plist-get args :file)))
            (enable-local-variables nil)
@@ -465,7 +498,71 @@ KEYS are the required string arguments.  FILE must be allowed (see
                    file (plist-get args :match_property) (plist-get args :match_value))))
       (orgx-mcp--entry-json entry file))))
 
+(mcpkit-register-tool 'org_heading_edit 'orgx
+  :description "Preview or apply a scoped body/title edit with expected prior content; preserves metadata, drawers and children. Preview defaults true; apply rejects unsaved buffers."
+  :input-schema `(:type "object"
+                  :properties (,@orgx-mcp--match-schema
+                               :expected_body (:type "string" :description "Current trimmed direct body from org_heading_get")
+                               :body (:type "string" :description "Replacement direct body, without children or metadata")
+                               :expected_heading (:type "string" :description "Current title from org_heading_get")
+                               :heading (:type "string" :description "Replacement heading title")
+                               :preview (:type "boolean" :default t))
+                  :required ["file" "match_property" "match_value"])
+  (orgx-mcp--entry-guard
+    (orgx-mcp--string-args args '(:file :match_property :match_value))
+    (let ((enable-local-variables nil)
+          (enable-dir-local-variables nil))
+      (orgx-entry-edit-in-file
+       (orgx-bulk--check-file (plist-get args :file))
+       (plist-get args :match_property) (plist-get args :match_value)
+       (plist-get args :expected_body) (plist-get args :body)
+       (plist-get args :expected_heading) (plist-get args :heading)
+       (if (plist-member args :preview) (eq t (plist-get args :preview)) t)))))
+
+(mcpkit-register-tool 'org_question_create 'orgx
+  :description "Create a native QUESTION child with Context and Response; question_id is its retry-safe CUSTOM_ID. Parent must be uniquely identified."
+  :input-schema `(:type "object"
+                  :properties (,@orgx-mcp--match-schema
+                               :question_id (:type "string")
+                               :question (:type "string")
+                               :context (:type "string"))
+                  :required ["file" "match_property" "match_value" "question_id" "question"])
+  (orgx-mcp--entry-edit
+   args '(:question_id :question)
+   (lambda (position)
+     (orgx-entry-create-question (plist-get args :question_id) (plist-get args :question)
+                                (plist-get args :context) position))))
+
+(mcpkit-register-tool 'org_question_resolve 'orgx
+  :description "Write a substantive Response, preserve Context, log the resolution natively and verify ANSWERED. Repeated identical answers do not duplicate children or logs."
+  :input-schema `(:type "object"
+                  :properties (,@orgx-mcp--match-schema
+                               :response (:type "string")
+                               :log_note (:type "string")
+                               :expected_response (:type "string"))
+                  :required ["file" "match_property" "match_value" "response" "log_note" "expected_response"])
+  (orgx-mcp--entry-edit
+   args '(:response :log_note)
+   (lambda (position)
+     (unless (stringp (plist-get args :expected_response))
+       (user-error "expected_response must be a string"))
+     (orgx-entry-resolve-question (plist-get args :response) (plist-get args :log_note)
+                                 (plist-get args :expected_response) position))))
+
 ;;; Filling
+
+(mcpkit-register-tool 'org_lint_file 'orgx
+  :description "Read-only AST lint of one allowed Org file (up to 5 MiB), including unsaved text; returns bounded findings and unverified external targets."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string")
+                               :limit (:type "integer" :minimum 1 :maximum 500))
+                  :required ["file"])
+  (orgx-mcp--entry-guard
+    (orgx-mcp--string-args args '(:file))
+    (let ((enable-local-variables nil)
+          (enable-dir-local-variables nil))
+      (orgx-lint-file (orgx-bulk--check-file (plist-get args :file))
+                     (plist-get args :limit)))))
 
 (mcpkit-register-tool 'org_fill_file 'orgx
   :description "Fill (re-wrap) paragraphs of FILE with Emacs' fill-paragraph, leaving headings, keywords, drawers and source/example blocks untouched, plus whatever other modes (e.g. markdown) have registered with orgx-fill. Saves unless DRY_RUN is true."

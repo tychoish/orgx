@@ -552,7 +552,7 @@ Signal an error carrying the handler's error message on failure."
                                     extra)))
 
 (ert-deftest orgx-mcp-heading-tools-modified-buffer-no-prompt-test ()
-  "A visited buffer with unsaved edits is saved without any prompt."
+  "Unsaved user edits cause a conflict without saving or prompting."
   (dolist (call orgx-mcp-test--edit-calls)
     (orgx-mcp-test--with-file f orgx-mcp-test--entry-org
       (with-current-buffer (find-buffer-visiting f)
@@ -561,10 +561,9 @@ Signal an error carrying the handler's error message on failure."
         (should (buffer-modified-p)))
       (orgx-mcp-test--no-prompts
         (let ((res (orgx-mcp-test--edit-call f (car call) (cadr call))))
-          (should-not (plist-get res :error))
-          (should (equal "updated" (plist-get res :status)))))
-      (should-not (buffer-modified-p (find-buffer-visiting f)))
-      (should (string-match-p "^\\* Unsaved" (orgx-mcp-test--text f))))))
+          (should (equal "conflict" (plist-get res :code)))))
+      (should (buffer-modified-p (find-buffer-visiting f)))
+      (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text f))))))
 
 (ert-deftest orgx-mcp-heading-tools-superseded-file-no-prompt-test ()
   "A file changed on disk behind a visited buffer never prompts."
@@ -575,9 +574,9 @@ Signal an error carrying the handler's error message on failure."
         (set-file-times f (time-add (current-time) 5))
         (should-not (verify-visited-file-modtime buf))
         (orgx-mcp-test--no-prompts
-          (should (equal "updated"
+          (should (equal "conflict"
                          (plist-get (orgx-mcp-test--edit-call f (car call) (cadr call))
-                                    :status))))))))
+                                    :code))))))))
 
 (ert-deftest orgx-mcp-heading-tools-ignore-file-local-variables-test ()
   "File-local `eval' forms are neither run nor prompted for."
@@ -748,5 +747,342 @@ Signal an error carrying the handler's error message on failure."
     (let ((out (orgx-mcp-test--read f)))
       (should (string-prefix-p (concat "keep " orgx-mcp-test--long "\n\n") out))
       (should-not (string-match-p (concat "^" orgx-mcp-test--long "$") out)))))
+
+(ert-deftest orgx-mcp-heading-duplicate-target-test ()
+  (orgx-mcp-test--with-file file
+      "* TODO A\n:PROPERTIES:\n:CUSTOM_ID: same\n:END:\n* TODO B\n:PROPERTIES:\n:CUSTOM_ID: same\n:END:\n"
+    (let ((before (orgx-mcp-test--text file)))
+      (dolist (tool '("org_heading_get" "org_heading_set_todo"))
+        (let ((result (orgx-mcp-test--call
+                       tool (list :file file :match_property "CUSTOM_ID"
+                                  :match_value "same" :state "DONE"))))
+          (should (equal "duplicate-target" (plist-get result :code)))))
+      (should (equal before (orgx-mcp-test--text file))))))
+
+(ert-deftest orgx-mcp-heading-outcomes-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (let* ((args (list :file file :match_property "CUSTOM_ID"
+                       :match_value "one" :state "DONE"))
+           (result (orgx-mcp-test--call "org_heading_set_todo" args)))
+      (should (equal "TODO" (plist-get result :before_state)))
+      (should (equal "DONE" (plist-get result :after_state)))
+      (should (eq t (plist-get result :changed)))
+      (should (eq :json-false (plist-get result :blocked)))
+      (should (eq :json-false
+                  (plist-get (orgx-mcp-test--call "org_heading_set_todo" args)
+                             :changed))))))
+
+(ert-deftest orgx-mcp-heading-blocked-outcome-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (let* ((org-blocker-hook (list (lambda (_) nil)))
+           (result (orgx-mcp-test--call
+                    "org_heading_set_todo"
+                    (list :file file :match_property "CUSTOM_ID"
+                          :match_value "one" :state "DONE"))))
+      (should (eq t (plist-get result :blocked)))
+      (should (equal "TODO" (plist-get result :after_state)))
+      (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file))))))
+
+(ert-deftest orgx-mcp-statistics-scoped-test ()
+  (orgx-mcp-test--with-file file
+      "* [0/1] Parent\n** TODO Child\n:PROPERTIES:\n:CUSTOM_ID: child\n:END:\n* [0/9] Unrelated\n- [X] Keep\n"
+    (orgx-mcp-test--edit-call file "org_heading_set_todo" '(:state "DONE") "child")
+    (should (string-prefix-p "* [1/1] Parent" (orgx-mcp-test--text file)))
+    (should (string-match-p (regexp-quote "* [0/9] Unrelated")
+                            (orgx-mcp-test--text file)))))
+
+(ert-deftest orgx-mcp-statistics-nested-checkbox-test ()
+  (orgx-mcp-test--with-file file
+      "* [/] Boxes\n:PROPERTIES:\n:CUSTOM_ID: boxes\n:END:\n- [X] Outer [/]\n  - [X] Inner\n- [ ] Open\n"
+    (orgx-mcp-test--edit-call file "org_heading_refresh_statistics" nil "boxes")
+    (should (string-match-p (regexp-quote "* [1/2] Boxes")
+                            (orgx-mcp-test--text file)))
+    (should (string-match-p (regexp-quote "Outer [1/1]")
+                            (orgx-mcp-test--text file)))
+    (should (eq :json-false
+                (plist-get (orgx-mcp-test--edit-call
+                            file "org_heading_refresh_statistics" nil "boxes")
+                           :changed)))))
+
+(ert-deftest orgx-mcp-heading-custom-logged-workflow-test ()
+  (let ((org-todo-keywords '((sequence "QUESTION" "|" "ANSWERED(a@)"))))
+    (orgx-mcp-test--with-file file
+        "* QUESTION Query\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\n"
+      (with-current-buffer (find-file-noselect file)
+        (let ((org-todo-keywords '((sequence "QUESTION" "|" "ANSWERED(a@)"))))
+          (org-set-regexps-and-options)))
+      (let ((result (orgx-mcp-test--edit-call
+                     file "org_heading_set_todo"
+                     '(:state "ANSWERED" :log_note "Resolved with evidence."))))
+        (should-not (plist-get result :error))
+        (should (equal "ANSWERED" (plist-get result :after_state)))
+        (should (string-match-p "Resolved with evidence" (orgx-mcp-test--text file)))
+        (should (string-match-p ":LOGBOOK:" (orgx-mcp-test--text file)))))))
+
+(ert-deftest orgx-entry-update-rolls-back-errors-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (should-error
+     (orgx-entry-update-in-file
+      file "CUSTOM_ID" "one"
+      (lambda (position)
+        (goto-char position)
+        (org-entry-put nil "TEST" "value")
+        (error "Abort"))))
+    (with-current-buffer (find-file-noselect file)
+      (should (equal orgx-mcp-test--entry-org (buffer-string))))
+    (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file)))))
+
+(ert-deftest orgx-mcp-lint-read-only-test ()
+  (orgx-mcp-test--with-file file
+      (concat "#+TODO: TODO | DONE\n"
+              "* Title [/]\n:PROPERTIES:\n:ID: duplicate\n:CUSTOM_ID: here\n:END:\n"
+              "[[#missing]] [[#here]] [[*Absent]] [[id:elsewhere]]\n"
+              "* " (make-string 82 ?x) "\n:PROPERTIES:\n:ID: duplicate\n:END:\n"
+              "#+begin_src org\n#+TODO: FAKE | DONE\n[[#fake]]\n#+end_src\n"
+              "#+begin_example\n[[#fake-again]]\n#+end_example\n")
+    (let* ((buffer (find-file-noselect file))
+           (before (with-current-buffer buffer (buffer-string)))
+           (result (orgx-mcp-test--call "org_lint_file" (list :file file)))
+           (findings (append (plist-get result :findings) nil))
+           (rules (mapcar (lambda (finding) (plist-get finding :rule)) findings)))
+      (should-not (plist-get result :error))
+      (dolist (rule '("duplicate-id" "heading-width" "statistics-cookie-placement"
+                      "file-todo-declaration" "missing-local-target" "unverified-target"))
+        (should (member rule rules)))
+      (should (= 8 (length findings)))
+      (should (equal before (with-current-buffer buffer (buffer-string))))
+      (should (equal before (orgx-mcp-test--text file)))
+      (should-not (buffer-modified-p buffer))
+      (should (equal result (orgx-mcp-test--call "org_lint_file" (list :file file))))
+      (let ((bounded (orgx-mcp-test--call "org_lint_file" (list :file file :limit 2))))
+        (should (= 2 (length (plist-get bounded :findings))))
+        (should (eq t (plist-get bounded :truncated)))))))
+
+(ert-deftest orgx-mcp-lint-unsaved-checkbox-cookie-test ()
+  (orgx-mcp-test--with-file file "* [/] Good\n- [X] Item [/]\n  - [X] Child\n"
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (point-max))
+      (insert "[[#missing-unsaved]]\n"))
+    (let ((result (orgx-mcp-test--call "org_lint_file" (list :file file))))
+      (should (= 1 (plist-get result :total)))
+      (should (buffer-modified-p (find-file-noselect file)))
+      (should-not (string-match-p "missing-unsaved" (orgx-mcp-test--text file))))))
+
+(ert-deftest orgx-mcp-scoped-edit-preview-and-apply-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (let* ((args (list :file file :match_property "CUSTOM_ID" :match_value "one"
+                       :expected_body "Body text." :body "Revised body."
+                       :expected_heading "First" :heading "Revised"))
+           (preview (orgx-mcp-test--call "org_heading_edit" args)))
+      (should-not (plist-get preview :error))
+      (should (eq t (plist-get preview :preview)))
+      (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file)))
+      (should-not (buffer-modified-p (find-file-noselect file)))
+      (let ((result (orgx-mcp-test--call "org_heading_edit" (append args '(:preview nil)))))
+        (should-not (plist-get result :error))
+        (should (equal "Revised" (plist-get result :after_heading)))
+        (should (equal "Revised body." (plist-get result :after_body))))
+      (let ((entry (orgx-entry-read-in-file file "CUSTOM_ID" "one")))
+        (should (equal "TODO" (plist-get entry :todo)))
+        (should (equal "Child" (plist-get (car (plist-get entry :children)) :heading)))
+        (should (string-match-p "State.*TODO" (orgx-mcp-test--text file))))
+      (should (equal "conflict"
+                     (plist-get (orgx-mcp-test--call
+                                 "org_heading_edit" (append args '(:preview nil))) :code))))))
+
+(ert-deftest orgx-mcp-scoped-edit-rejects-structure-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (dolist (body '("* Injected\n" ":PROPERTIES:\n:ID: fake\n:END:\n"
+                    ":LOGBOOK:\n- fake history\n:END:\n"))
+      (should (plist-get (orgx-mcp-test--edit-call
+                          file "org_heading_edit"
+                          (list :expected_body "Body text." :body body :preview nil))
+                         :error)))
+    (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file)))))
+
+(ert-deftest orgx-mcp-scoped-edit-unsaved-and-save-hook-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (with-current-buffer (find-file-noselect file)
+      (goto-char (point-max))
+      (insert "User text\n"))
+    (let ((args '(:expected_body "Body text." :body "Changed")))
+      (should-not (plist-get (orgx-mcp-test--edit-call file "org_heading_edit" args) :error))
+      (should (equal "conflict"
+                     (plist-get (orgx-mcp-test--edit-call
+                                 file "org_heading_edit" (append args '(:preview nil))) :code))))
+    (should (buffer-modified-p (find-file-noselect file))))
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (let ((saved nil))
+      (with-current-buffer (find-file-noselect file)
+        (add-hook 'before-save-hook (lambda () (setq saved t)) nil t))
+      (orgx-mcp-test--edit-call file "org_heading_edit"
+                              '(:expected_body "Body text." :body "Changed" :preview nil))
+      (should saved))))
+
+(ert-deftest orgx-mcp-heading-hook-rejection-and-save-readback-test ()
+  (dolist (hook '(org-after-todo-state-change-hook before-save-hook))
+    (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+      (with-current-buffer (find-file-noselect file)
+        (add-hook hook
+                  (lambda ()
+                    (goto-char (point-min))
+                    (org-entry-put nil "REJECTED" "yes")
+                    (let ((org-after-todo-state-change-hook nil)) (org-todo "TODO")))
+                  nil t))
+      (let ((result (orgx-mcp-test--edit-call file "org_heading_set_todo" '(:state "DONE"))))
+        (should (equal "TODO" (plist-get result :after_state)))
+        (should (eq t (plist-get result :blocked)))
+        (should (equal "blocked" (plist-get result :status)))))))
+
+(ert-deftest orgx-mcp-heading-after-save-error-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (with-current-buffer (find-file-noselect file)
+      (add-hook 'after-save-hook (lambda () (error "Post-save failed")) nil t))
+    (let ((result (orgx-mcp-test--edit-call file "org_heading_set_todo" '(:state "DONE"))))
+      (should (equal "save-failed" (plist-get result :code)))
+      (should (eq t (plist-get result :partial_failure)))
+      (should (equal "DONE" (plist-get result :after_state)))
+      (should (equal (orgx-mcp-test--text file)
+                     (with-current-buffer (find-file-noselect file) (buffer-string)))))))
+
+(ert-deftest orgx-entry-logged-transition-rejects-unsafe-note-test ()
+  (let ((org-todo-keywords '((sequence "QUESTION" "|" "ANSWERED(a@)"))))
+    (with-temp-buffer
+      (delay-mode-hooks (org-mode))
+      (insert "* QUESTION Query\n")
+      (goto-char (point-min))
+      (let ((before (buffer-string)))
+        (should-error (orgx-entry-set-todo "ANSWERED"))
+        (should (equal before (buffer-string)))
+        (should-error (orgx-entry-set-todo "ANSWERED" nil "unsafe\n:END:\ntext"))
+        (should (equal before (buffer-string)))))))
+
+(defmacro orgx-mcp-test--question-file (file &rest body)
+  "Run BODY with FILE in a configured logged question workflow."
+  (declare (indent 1))
+  `(orgx-mcp-test--with-file ,file orgx-mcp-test--entry-org
+     (with-current-buffer (find-file-noselect ,file)
+       (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "|" "DONE" "ANSWERED(a@)"))))
+         (org-set-regexps-and-options)))
+     ,@body))
+
+(ert-deftest orgx-mcp-question-create-resolve-retry-test ()
+  (orgx-mcp-test--question-file file
+    (let ((create '(:question_id "query" :question "Which option?" :context "Evidence.")))
+      (let ((result (orgx-mcp-test--edit-call file "org_question_create" create)))
+        (should-not (plist-get result :error))
+        (should (eq t (plist-get result :created))))
+      (should (eq :json-false
+                  (plist-get (orgx-mcp-test--edit-call file "org_question_create" create) :created))))
+    (let* ((args '(:response "Choose the first option because it preserves history."
+                   :log_note "Selected first option; see Response."
+                   :expected_response ""))
+           (result (orgx-mcp-test--edit-call file "org_question_resolve" args "query")))
+      (should-not (plist-get result :error))
+      (should (equal "ANSWERED" (plist-get result :after_state)))
+      (let ((before (orgx-mcp-test--text file)))
+        (orgx-mcp-test--edit-call file "org_question_resolve" args "query")
+        (should (equal before (orgx-mcp-test--text file))))
+      (let* ((entry (orgx-entry-read-in-file file "CUSTOM_ID" "query"))
+             (children (plist-get entry :children)))
+        (should (equal '("Context" "Response") (mapcar (lambda (child) (plist-get child :heading)) children)))
+        (should (equal "Evidence." (plist-get (car children) :body)))
+        (should (equal (plist-get args :response) (plist-get (cadr children) :body)))))))
+
+(ert-deftest orgx-mcp-question-resolution-blocked-and-invalid-test ()
+  (orgx-mcp-test--question-file file
+    (orgx-mcp-test--edit-call file "org_question_create"
+                            '(:question_id "query" :question "Which?"))
+    (let ((before (orgx-mcp-test--text file)))
+      (should (plist-get (orgx-mcp-test--edit-call
+                          file "org_question_resolve"
+                          '(:response " " :log_note "resolved" :expected_response "") "query") :error))
+      (should (equal before (orgx-mcp-test--text file))))
+    (let* ((org-blocker-hook (list (lambda (_) nil)))
+           (result (orgx-mcp-test--edit-call
+                    file "org_question_resolve"
+                    '(:response "Answer survives rejection." :log_note "Resolution attempted."
+                      :expected_response "") "query")))
+      (should-not (plist-get result :error))
+      (should (eq t (plist-get result :blocked)))
+      (should (equal "QUESTION" (plist-get result :after_state)))
+      (should (eq t (plist-get result :partial_failure)))
+      (should (string-match-p "Answer survives rejection" (orgx-mcp-test--text file))))))
+
+(ert-deftest orgx-mcp-lint-native-fuzzy-search-test ()
+  (orgx-mcp-test--with-file file
+      "* Heading\n<<anchor>>\nPlain words to find.\n[[*anchor]] [[anchor]] [[plain words to find.]] [[*heading]]\n"
+    (let* ((result (orgx-mcp-test--call "org_lint_file" (list :file file)))
+           (findings (plist-get result :findings)))
+      (should-not (plist-get result :error))
+      (should (= 1 (length findings)))
+      (should (equal "*anchor" (plist-get (aref findings 0) :evidence))))))
+
+(ert-deftest orgx-mcp-heading-repeater-outcome-test ()
+  (orgx-mcp-test--with-file file
+      "* TODO Repeat\nSCHEDULED: <2026-11-29 Sun +1d>\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\n"
+    (let ((result (orgx-mcp-test--edit-call file "org_heading_set_todo" '(:state "DONE"))))
+      (should-not (plist-get result :error))
+      (should (equal "TODO" (plist-get result :after_state)))
+      (should (eq t (plist-get result :repeated)))
+      (should (eq :json-false (plist-get result :blocked))))))
+
+(ert-deftest orgx-mcp-lint-fuzzy-link-cannot-resolve-itself-test ()
+  (orgx-mcp-test--with-file file "* Heading\n[[missing-anchor]]\n"
+    (let ((result (orgx-mcp-test--call "org_lint_file" (list :file file))))
+      (should (= 1 (plist-get result :total))))))
+
+(ert-deftest orgx-mcp-edit-title-metadata-preservation-test ()
+  (orgx-mcp-test--with-file file "* Plain\n:PROPERTIES:\n:CUSTOM_ID: one\n:END:\nBody\n"
+    (dolist (heading '("DONE Complete" "[#A] Priority" "Title :tag:"))
+      (should (plist-get (orgx-mcp-test--edit-call
+                          file "org_heading_edit"
+                          (list :expected_heading "Plain" :heading heading :preview nil)) :error)))
+    (should (string-prefix-p "* Plain\n" (orgx-mcp-test--text file)))))
+
+(ert-deftest orgx-mcp-edit-preview-widens-custom-workflow-test ()
+  (orgx-mcp-test--question-file file
+    (orgx-mcp-test--edit-call file "org_question_create"
+                            '(:question_id "query" :question "Which?" :context "Evidence.\n"))
+    (should (eq :json-false
+                (plist-get (orgx-mcp-test--edit-call
+                            file "org_question_create"
+                            '(:question_id "query" :question "Which?" :context "Evidence.\n")) :created)))
+    (with-current-buffer (find-file-noselect file)
+      (save-restriction
+        (goto-char (orgx-entry-find-by-property "CUSTOM_ID" "two"))
+        (org-narrow-to-subtree)
+        (let ((result (orgx-mcp-test--edit-call
+                       file "org_heading_edit"
+                       '(:expected_heading "Which?" :heading "Choose?" :preview t) "query")))
+          (should-not (plist-get result :error))
+          (should (equal "Choose?" (plist-get result :after_heading))))))))
+
+(ert-deftest orgx-mcp-question-save-hook-response-readback-test ()
+  (orgx-mcp-test--question-file file
+    (orgx-mcp-test--edit-call file "org_question_create"
+                            '(:question_id "query" :question "Which?"))
+    (with-current-buffer (find-file-noselect file)
+      (add-hook 'before-save-hook
+                (lambda ()
+                  (goto-char (orgx-entry-find-by-property "CUSTOM_ID" "query"))
+                  (goto-char (orgx--entry-find-child "Response"))
+                  (let ((bounds (orgx--entry-body-region)))
+                    (delete-region (car bounds) (cdr bounds)))) nil t))
+    (let ((result (orgx-mcp-test--edit-call
+                   file "org_question_resolve"
+                   '(:response "Substantive answer." :expected_response "" :log_note "Resolved.") "query")))
+      (should (eq t (plist-get result :partial_failure)))
+      (should (equal "" (plist-get result :response))))))
+
+(ert-deftest orgx-mcp-save-hook-prompt-reports-partial-failure-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (with-current-buffer (find-file-noselect file)
+      (add-hook 'before-save-hook (lambda () (y-or-n-p "Confirm?")) nil t))
+    (let ((result (orgx-mcp-test--edit-call file "org_heading_set_todo" '(:state "DONE"))))
+      (should (equal "save-failed" (plist-get result :code)))
+      (should (eq t (plist-get result :partial_failure)))
+      (should (eq :json-false (plist-get result :saved)))
+      (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file))))))
 
 ;;; orgx-mcp-test.el ends here

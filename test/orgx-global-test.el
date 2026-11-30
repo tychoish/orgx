@@ -8,12 +8,48 @@
 (require 'ert)
 (require 'orgx)
 
+;; Ensure these are dynamically bound (special) so library code using
+;; `set'/`add-to-list' on their value cells is observable from tests.
+(defvar popper-reference-buffers)
+(defvar some-var)
+
 (ert-deftest orgx-id-binding-local-only-test ()
   "The ID command extends the local prefix without changing global bindings."
   (should (eq #'org-id-get-create (keymap-lookup orgx-mode-map "C-c o i")))
   (should-not (keymap-lookup orgx-global-mode-map "C-c o i"))
   (should (eq orgx-command-map (keymap-parent orgx-local-command-map)))
   (should (eq #'orgx-capture (keymap-lookup orgx-mode-map "C-c o j"))))
+
+(ert-deftest orgx-global-capture-shell-binding-test ()
+  "The capture shell toggle is bound globally by orgx itself."
+  (should (eq #'orgx-capture-shell-toggle
+              (keymap-lookup orgx-global-mode-map "M-o"))))
+
+(ert-deftest orgx-global-managed-settings-merge-test ()
+  "Merge-listed managed variables add to existing values instead of replacing."
+  (let ((orgx-global-managed-settings '((popper-reference-buffers . (orgx-capture-shell-mode))))
+        (orgx-global-merge-settings '(popper-reference-buffers))
+        (popper-reference-buffers '(foo-mode)))
+    (unwind-protect
+        (progn
+          (orgx-global--apply-settings)
+          (should (equal popper-reference-buffers '(orgx-capture-shell-mode foo-mode)))
+          (orgx-global--revert-settings)
+          (should (equal popper-reference-buffers '(foo-mode))))
+      (orgx-global--revert-settings))))
+
+(ert-deftest orgx-global-managed-settings-overwrite-test ()
+  "Variables not on the merge list keep the overwrite semantics."
+  (let ((orgx-global-managed-settings '((some-var . (b))))
+        (orgx-global-merge-settings nil)
+        (some-var '(a)))
+    (unwind-protect
+        (progn
+          (orgx-global--apply-settings)
+          (should (equal some-var '(b)))
+          (orgx-global--revert-settings)
+          (should (equal some-var '(a))))
+      (orgx-global--revert-settings))))
 
 (provide 'orgx-global-test)
 ;;; orgx-global-test.el ends here

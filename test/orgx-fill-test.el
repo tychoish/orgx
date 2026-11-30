@@ -10,6 +10,10 @@
 (require 'org)
 (require 'orgx-fill)
 
+;; Special so `add-to-list' in orgx-fill-guard-mode is observable; the
+;; variable is void until aggressive-fill-paragraph or the test binds it.
+(defvar afp-suppress-fill-pfunction-list)
+
 (defconst orgx-fill-test--long "foo bar baz qux quux corge grault garply waldo fred"
   "A line longer than the 30 column limit the tests fill to.")
 
@@ -250,6 +254,22 @@
           (orgx-fill-guard-mode -1)
           (should-not (advice-member-p #'orgx-fill--ad-guard 'fill-paragraph)))
       (orgx-fill-guard-mode -1))))
+
+(ert-deftest orgx-fill-guard-mode-registers-afp-suppression ()
+  "Enabling the guard mode adds the suppress predicate to afp's list."
+  (let ((afp-suppress-fill-pfunction-list (list #'ignore))
+        (had-feature (featurep 'aggressive-fill-paragraph)))
+    (unwind-protect
+        (progn
+          (provide 'aggressive-fill-paragraph)
+          (orgx-fill-guard-mode 1)
+          (should (equal afp-suppress-fill-pfunction-list
+                         '(orgx-fill-suppressed-p ignore)))
+          (orgx-fill-guard-mode -1)
+          (should (equal afp-suppress-fill-pfunction-list '(ignore))))
+      (orgx-fill-guard-mode -1)
+      (unless had-feature
+        (setq features (delq 'aggressive-fill-paragraph features))))))
 
 (ert-deftest orgx-fill-guard-mode-blocks-fill-paragraph-on-structure ()
   (unwind-protect

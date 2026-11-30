@@ -27,6 +27,7 @@
 (require 'subr-x)
 (require 'cl-lib)
 (require 'seq)
+(require 'map)
 (require 'outline)
 (require 'org)
 (require 'org-element)
@@ -481,19 +482,24 @@ TODO-ONLY and INHERITED are passed to the agenda matcher."
 ;;; Human question workflow
 
 ;;;###autoload
-(defun orgx-insert-question (question &optional context)
-  "Insert an actionable human QUESTION heading with optional CONTEXT."
+(defun orgx-insert-question (question &optional context as-child)
+  "Insert a QUESTION with CONTEXT, optionally AS-CHILD of the current entry.
+Return a marker at the new question."
   (interactive "sQuestion: \nsContext (leave blank to skip): ")
-  (org-insert-heading-respect-content)
+  (if as-child
+      (let ((org-insert-heading-respect-content t)) (org-insert-subheading nil))
+    (org-insert-heading-respect-content))
   (insert (concat "QUESTION " question))
   (org-toggle-tag "question" 'on)
   (org-id-get-create)
-  (let ((stars (make-string (1+ (org-current-level)) ?*)))
+  (let ((marker (point-marker))
+        (stars (make-string (1+ (org-current-level)) ?*)))
     (unless (or (null context) (string-empty-p context))
       (org-end-of-subtree)
       (insert (concat "\n" stars " Context\n" context)))
     (org-end-of-subtree)
-    (insert (concat "\n" stars " Response\n"))))
+    (insert (concat "\n" stars " Response\n"))
+    marker))
 
 (defun orgx-enforce-question-answered ()
   "Block closing a :question:-tagged heading with any DONE state but ANSWERED."
@@ -1066,6 +1072,7 @@ Return t on success, or signal `user-error' describing a collision."
 
 (defcustom orgx-global-managed-settings
   `((org-rst-headline-underline-characters . ,(list ?= ?- ?~ ?' ?^ ?`))
+    (popper-reference-buffers . (orgx-capture-shell-mode))
     (org-modules . ,orgx-default-modules)
     (org-todo-keywords . ,orgx-todo-keywords)
     (org-tag-alist . ,orgx-tag-alist)
@@ -1102,6 +1109,18 @@ Return t on success, or signal `user-error' describing a collision."
 (defvar orgx-global--saved-settings nil
   "Alist of (SYMBOL . (BOUNDP . VALUE)) saved before enabling.")
 
+(defcustom orgx-global-merge-settings
+  '(popper-reference-buffers)
+  "Variables whose managed values merge into the existing list.
+
+Each symbol here is also listed in `orgx-global-managed-settings', but
+instead of replacing the current value, enabling `orgx-global-mode'
+adds each managed item to it with `add-to-list'.  Use this for shared
+hooks-style variables (like =popper-reference-buffers=) that other
+packages also extend."
+  :type '(repeat symbol)
+  :group 'orgx)
+
 (defun orgx-global--apply-settings ()
   "Save previous values and apply `orgx-global-managed-settings'."
   (setq orgx-global--saved-settings nil)
@@ -1110,7 +1129,11 @@ Return t on success, or signal `user-error' describing a collision."
           (val (cdr pair)))
       (push (cons sym (if (boundp sym) (cons t (symbol-value sym)) (cons nil nil)))
             orgx-global--saved-settings)
-      (set sym val)))
+      (if (memq sym orgx-global-merge-settings)
+          (when (and (boundp sym) (consp (symbol-value sym)))
+            (dolist (item (if (consp val) val (list val)))
+              (add-to-list sym item)))
+        (set sym val))))
   (push (cons 'org-todo-keyword-faces
               (if (boundp 'org-todo-keyword-faces)
                   (cons t (symbol-value 'org-todo-keyword-faces))
@@ -1220,14 +1243,42 @@ Denote integrations are picked up on the next capture."
 
 ;;; Generic entry utilities
 
+(define-error 'orgx-entry-error "Org entry operation failed")
+
 (defun orgx-entry-find-by-property (property value)
-  "Return a marker at the first heading whose PROPERTY equals VALUE, or nil.
+  "Return a marker at the unique heading whose PROPERTY equals VALUE, or nil.
 PROPERTY is compared as a string against the entry's own (non-inherited)
 value, so CUSTOM_ID and any other property work alike.  The search covers
-the whole accessible buffer (widened); point is not moved."
+the whole buffer, preserving point.  Signal on duplicate matches."
   (org-with-wide-buffer
-   (when-let* ((pos (org-find-property property value)))
-     (copy-marker pos))))
+   (let ((matches (org-element-map (org-element-parse-buffer) 'headline
+                    (lambda (heading)
+                      (let ((position (org-element-property :begin heading)))
+                        (when (equal (org-entry-get position property) value)
+                          position))))))
+     (when (cdr matches)
+       (signal 'orgx-entry-error
+               (list (format "Duplicate headings with %s = %s" property value)
+                     "duplicate-target")))
+     (when (car matches) (copy-marker (car matches))))))
+
+(defun orgx--entry-visit (file &optional writing)
+  "Visit FILE without accepting conflicts; WRITING rejects unsaved buffers."
+  (when-let* ((buffer (find-buffer-visiting file)))
+    (unless (verify-visited-file-modtime buffer)
+      (signal 'orgx-entry-error (list "File changed on disk" "conflict")))
+    (when (and writing (buffer-modified-p buffer))
+      (signal 'orgx-entry-error (list "Buffer has unsaved changes" "conflict"))))
+  (when (and writing (stringp (file-locked-p file)))
+    (signal 'orgx-entry-error (list "File is locked by another editor" "conflict")))
+  (find-file-noselect file))
+
+(defun orgx--entry-target (property value)
+  "Find unique PROPERTY equal to VALUE, signalling a structured missing error."
+  (or (orgx-entry-find-by-property property value)
+      (signal 'orgx-entry-error
+              (list (format "No heading with %s = %s" property value)
+                    "missing-target"))))
 
 (defmacro orgx--with-entry (pos &rest body)
   "Run BODY with point on the heading of the entry at POS (default point).
@@ -1261,15 +1312,43 @@ property that is not stored in the PROPERTIES drawer."
   (orgx--with-entry pos
     (org-entry-put (point) property value)))
 
-(defun orgx-entry-set-todo (state &optional pos)
+(defun orgx-entry-set-todo (state &optional pos log-note)
   "Set the TODO keyword of the entry at POS (default point) to STATE.
 STATE must be in `org-todo-keywords-1', or the empty string to clear the
-keyword.  Org's normal logging and CLOSED behavior applies."
+keyword.  LOG-NOTE supplies text for transitions requiring a note.
+Org's normal logging and CLOSED behavior applies without opening an editor."
   (unless (and (stringp state)
                (or (string-empty-p state) (member state org-todo-keywords-1)))
     (error "Unknown TODO state: %s" state))
   (orgx--with-entry pos
-    (org-todo (if (string-empty-p state) 'none state))))
+    (let ((before (org-get-todo-state))
+          (repeat-function (symbol-function 'org-auto-repeat-maybe))
+          repeated logged)
+      (cl-letf (((symbol-function 'org-add-log-setup)
+                 (lambda (&optional purpose next previous how _extra)
+                   (when (and (eq how 'note)
+                              (not (org-string-nw-p log-note)))
+                     (user-error "Transition requires log_note"))
+                   (orgx--entry-store-note (or log-note "") (point)
+                                          purpose next previous)
+                   (setq logged t)))
+                ((symbol-function 'org-auto-repeat-maybe)
+                 (lambda (done-word)
+                   (let ((repeat (org-get-repeat)))
+                     (funcall repeat-function done-word)
+                     (when (and repeat (member done-word org-done-keywords)
+                                (not (zerop (string-to-number (substring repeat 1)))))
+                       (setq repeated t))))))
+        (atomic-change-group
+          (unless (equal before (unless (string-empty-p state) state))
+            (org-todo (if (string-empty-p state) 'none state)))))
+      (list :requested_state (unless (string-empty-p state) state)
+            :repeated (if repeated t :json-false)
+            :logged (if logged t :json-false)
+            :blocked (if (and (not repeated)
+                              (not (equal (org-get-todo-state)
+                                          (unless (string-empty-p state) state))))
+                         t :json-false)))))
 
 (defun orgx--entry-body-end ()
   "Return the position where the body of the entry at point ends.
@@ -1285,11 +1364,14 @@ Point must be on a heading; point is preserved."
     (let ((level (org-current-level))
           (end (save-excursion (org-end-of-subtree t t)))
           found)
-      (while (and (not found)
-                  (outline-next-heading)
+      (while (and (outline-next-heading)
                   (< (point) end))
         (when (and (= (org-current-level) (1+ level))
                    (equal (org-get-heading t t t t) title))
+          (when found
+            (signal 'orgx-entry-error
+                    (list (format "Duplicate child headings named %s" title)
+                          "duplicate-target")))
           (setq found (line-beginning-position))))
       found)))
 
@@ -1333,15 +1415,20 @@ of that title instead, which is created when missing."
 Preserve the entry's TODO state and body, and do not open a note editor."
   (unless (and (stringp note) (not (string-empty-p (string-trim note))))
     (user-error "Note is empty"))
+  (orgx--entry-store-note note pos 'note nil nil))
+
+(defun orgx--entry-store-note (note pos purpose state previous)
+  "Store NOTE at POS with native PURPOSE, STATE and PREVIOUS state metadata."
+  (unless (stringp note) (user-error "Log note must be a string"))
   (when (seq-some (lambda (line) (equal (upcase (string-trim line)) ":END:"))
                  (string-lines note))
     (user-error "Log note cannot contain a standalone :END: line"))
   (orgx--with-entry pos
     (let ((org-log-into-drawer "LOGBOOK")
-          (org-log-note-purpose 'note)
+          (org-log-note-purpose purpose)
           (org-log-note-effective-time (current-time))
-          (org-log-note-state nil)
-          (org-log-note-previous-state nil)
+          (org-log-note-state state)
+          (org-log-note-previous-state previous)
           (org-log-note-marker (point-marker))
           (org-log-note-return-to (point-marker))
           (org-log-note-window-configuration (current-window-configuration))
@@ -1356,31 +1443,75 @@ Preserve the entry's TODO state and body, and do not open a note editor."
         (set-marker org-log-note-marker nil)
         (set-marker org-log-note-return-to nil)))))
 
+(defun orgx-entry-refresh-statistics (&optional pos)
+  "Refresh statistics in the subtree at POS and its ancestors only."
+  (orgx--with-entry pos
+    (save-restriction
+      (org-narrow-to-subtree)
+      (org-update-statistics-cookies t))
+    (org-update-checkbox-count)
+    (org-update-parent-todo-statistics)))
+
 (defun orgx-entry-update-in-file (file match-property match-value fn)
   "Visit FILE, call FN at the heading whose MATCH-PROPERTY is MATCH-VALUE, save.
 FN is called with the heading's position.  Prompts are suppressed and the
-buffer is saved afterwards.  Signal an error if no heading matches.  Return
-a plist (:file FILE :heading TITLE)."
+buffer is saved through its hooks.  Missing, duplicate, unsaved and stale
+targets fail before edits.  Callback errors roll back buffer changes.
+Return file, heading, identity, before/after state and change outcomes."
   (let* ((file (expand-file-name file))
-         (buf (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                         ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
-                (find-file-noselect file))))
+         (buf (orgx--entry-visit file t)))
     (with-current-buffer buf
       (unless (derived-mode-p 'org-mode) (org-mode))
-      (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
-        (let* ((inhibit-read-only t)
-               (marker (or (orgx-entry-find-by-property match-property match-value)
-                           (error "No heading in %s with %s = %s"
-                                  (file-name-nondirectory file)
-                                  match-property match-value)))
-               (title (org-with-wide-buffer
-                       (goto-char marker)
-                       (org-get-heading t t t t))))
-          (unwind-protect (funcall fn marker)
-            (set-marker marker nil))
-          (save-buffer)
-          (list :file file :heading title))))))
+      (org-with-wide-buffer
+       (let* ((marker (orgx--entry-target match-property match-value))
+              (before-text (buffer-string))
+              (before-state (orgx--with-entry marker (org-get-todo-state)))
+              outcome save-failure)
+         (unwind-protect
+             (progn
+               (atomic-change-group
+                 (setq outcome (funcall fn marker))
+                 (orgx-entry-refresh-statistics marker))
+               (condition-case failure
+                   (when (buffer-modified-p) (save-buffer))
+                 ((error quit)
+                  (setq save-failure (if (eq (car failure) 'quit)
+                                         "Save requires interactive input"
+                                       (error-message-string failure)))))
+               (when (and (consp outcome) (plist-member outcome :requested_state))
+                 (setq outcome
+                       (plist-put outcome :blocked
+                                  (if (and (not (eq t (plist-get outcome :repeated)))
+                                           (not (equal (plist-get outcome :requested_state)
+                                                       (orgx--with-entry marker
+                                                         (org-get-todo-state)))))
+                                      t :json-false))))
+               (when (and (consp outcome) (plist-member outcome :after_body))
+                 (setq outcome (plist-put outcome :after_body
+                                          (plist-get (orgx-entry-get marker) :body))
+                       outcome (plist-put outcome :after_heading
+                                          (orgx--with-entry marker
+                                            (org-get-heading t t t t)))))
+               (when (and (consp outcome) (plist-member outcome :response))
+                 (let ((actual (orgx--with-entry marker
+                                 (if-let* ((child (orgx--entry-find-child "Response")))
+                                     (plist-get (orgx-entry-get child) :body) ""))))
+                   (when (or (not (equal actual (plist-get outcome :response)))
+                             (eq t (plist-get outcome :blocked)))
+                     (setq outcome (plist-put outcome :partial_failure t)))
+                   (setq outcome (plist-put outcome :response actual))))
+               (append
+                (list :file file
+                      :heading (orgx--with-entry marker (org-get-heading t t t t))
+                      :identity (list :property match-property :value match-value)
+                      :before_state before-state
+                      :after_state (orgx--with-entry marker (org-get-todo-state))
+                      :changed (if (equal before-text (buffer-string)) :json-false t))
+                (when (and (consp outcome) (keywordp (car outcome))) outcome)
+                (when save-failure
+                  (list :error save-failure :code "save-failed" :partial_failure t
+                        :saved (if (buffer-modified-p) :json-false t)))))
+           (set-marker marker nil)))))))
 
 (defun orgx-entry-get (&optional pos)
   "Return a plist describing the entry at POS (default point).
@@ -1424,21 +1555,169 @@ The plist contains:
 MATCH-VALUE is the property value to match.
 Signal an error if no heading matches.  Prompts are suppressed."
   (let* ((file (expand-file-name file))
-         (buf (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
-                         ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
-                (find-file-noselect file))))
+         (buf (orgx--entry-visit file)))
     (with-current-buffer buf
       (unless (derived-mode-p 'org-mode) (org-mode))
       (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t))
                 ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
-        (let* ((inhibit-read-only t)
-               (marker (or (orgx-entry-find-by-property match-property match-value)
-                           (error "No heading in %s with %s = %s"
-                                  (file-name-nondirectory file)
-                                  match-property match-value))))
+        (let* ((marker (orgx--entry-target match-property match-value)))
           (unwind-protect
               (orgx-entry-get marker)
             (set-marker marker nil)))))))
+
+(defun orgx--entry-body-region ()
+  "Return the editable body's bounds, excluding metadata and children."
+  (let ((end (orgx--entry-body-end)))
+    (save-excursion
+      (org-end-of-meta-data t)
+      (cons (min (point) end) end))))
+
+(defun orgx--entry-body-drawers (text)
+  "Validate entry body TEXT and return its verbatim drawers for preservation."
+  (with-temp-buffer
+    (insert "* Entry\n" text)
+    (delay-mode-hooks (org-mode))
+    (let ((tree (org-element-parse-buffer)))
+      (unless (= 1 (length (org-element-map tree 'headline #'identity)))
+        (user-error "Body cannot introduce headings"))
+      (org-element-map tree '(property-drawer keyword)
+        (lambda (element)
+          (when (or (eq (org-element-type element) 'property-drawer)
+                    (member (org-element-property :key element)
+                            '("TODO" "SEQ_TODO" "TYP_TODO")))
+            (user-error "Body cannot change entry metadata or TODO declarations"))))
+      (org-element-map tree 'drawer
+        (lambda (drawer)
+          (buffer-substring-no-properties (org-element-property :begin drawer)
+                                          (org-element-property :end drawer)))))))
+
+(defun orgx-entry-edit (expected-body body expected-heading heading &optional pos)
+  "Edit the direct BODY and HEADING at POS with expected-content checks.
+Nil BODY or HEADING skips that edit.  EXPECTED-BODY and EXPECTED-HEADING
+must match their respective current values.  Preserve drawers and children."
+  (orgx--with-entry pos
+    (let* ((bounds (orgx--entry-body-region))
+           (before-body (string-trim (buffer-substring-no-properties
+                                     (car bounds) (cdr bounds))))
+           (before-heading (org-get-heading t t t t)))
+      (when (and body (not (equal expected-body before-body)))
+        (signal 'orgx-entry-error (list "Expected body does not match" "conflict")))
+      (when (and heading (not (equal expected-heading before-heading)))
+        (signal 'orgx-entry-error (list "Expected heading does not match" "conflict")))
+      (when heading
+        (unless (and (org-string-nw-p heading)
+                     (not (string-match-p "[\n\r]" heading)))
+          (user-error "Heading must be a nonempty single line")))
+      (atomic-change-group
+        (when body
+          (unless (stringp body) (user-error "Body must be a string"))
+          (unless (equal (orgx--entry-body-drawers before-body)
+                         (orgx--entry-body-drawers (string-trim body)))
+            (user-error "Body edit must preserve existing drawers"))
+          (unless (equal before-body (string-trim body))
+            (delete-region (car bounds) (cdr bounds))
+            (save-excursion
+              (goto-char (car bounds))
+              (unless (string-empty-p (string-trim body))
+                (insert (string-trim body) "\n")))))
+        (when heading
+          (let ((before (org-heading-components)))
+            (org-edit-headline heading)
+            (let ((after (org-heading-components)))
+              (unless (and (equal (seq-take before 4) (seq-take after 4))
+                           (equal (nth 5 before) (nth 5 after)))
+                (user-error "Title edit cannot change TODO state, priority or tags"))))))
+      (list :before_body before-body :after_body (or (and body (string-trim body)) before-body)
+            :before_heading before-heading :after_heading (org-get-heading t t t t)))))
+
+(defun orgx-entry-edit-in-file (file property value expected-body body
+                                   expected-heading heading &optional preview)
+  "Edit FILE's unique PROPERTY matching VALUE, or return a pure PREVIEW.
+EXPECTED-BODY, BODY, EXPECTED-HEADING and HEADING follow `orgx-entry-edit'."
+  (unless (or body heading) (user-error "Supply a body or heading edit"))
+  (if (not preview)
+      (orgx-entry-update-in-file
+       file property value
+       (lambda (position)
+         (orgx-entry-edit expected-body body expected-heading heading position)))
+    (let* ((source (orgx--entry-visit file))
+           (text (with-current-buffer source (org-with-wide-buffer (buffer-string))))
+           (keywords (with-current-buffer source
+                       (list (append '(sequence)
+                                     (seq-difference org-todo-keywords-1 org-done-keywords)
+                                     '("|") org-done-keywords)))))
+      (with-temp-buffer
+        (insert text)
+        (let ((org-todo-keywords keywords))
+          (delay-mode-hooks (org-mode)))
+        (let ((marker (orgx--entry-target property value)))
+          (unwind-protect
+              (let ((result (orgx-entry-edit expected-body body expected-heading heading marker)))
+                (append (list :file (expand-file-name file) :preview t
+                              :changed (if (equal text (buffer-string)) :json-false t))
+                        result))
+            (set-marker marker nil)))))))
+
+(defun orgx-entry-create-question (question-id question context &optional pos)
+  "Create QUESTION with CONTEXT under POS, using QUESTION-ID as CUSTOM_ID.
+An identical retry reuses the same direct child; conflicting retries fail."
+  (unless (and (org-string-nw-p question-id) (not (string-match-p "[\n\r]" question-id))
+               (org-string-nw-p question) (not (string-match-p "[\n\r]" question)))
+    (user-error "Question ID and title must be nonempty single lines"))
+  (unless (member "QUESTION" org-todo-keywords-1)
+    (user-error "QUESTION is not a configured TODO keyword"))
+  (when context (orgx--entry-body-drawers context))
+  (orgx--with-entry pos
+    (let ((parent (point))
+          (existing (orgx-entry-find-by-property "CUSTOM_ID" question-id)))
+      (unwind-protect
+          (if existing
+              (progn
+                (goto-char existing)
+                (unless (and (equal question (org-get-heading t t t t))
+                             (equal (save-excursion (org-up-heading-safe) (point)) parent)
+                             (equal (string-trim (or context ""))
+                                    (if-let* ((child (orgx--entry-find-child "Context")))
+                                        (plist-get (orgx-entry-get child) :body) "")))
+                  (signal 'orgx-entry-error
+                          (list "Question identity already has different content" "conflict")))
+                (list :question_id question-id :created :json-false))
+            (let ((marker (orgx-insert-question question context t)))
+              (unwind-protect
+                  (progn
+                    (org-entry-put marker "CUSTOM_ID" question-id)
+                    (list :question_id question-id :created t))
+                (set-marker marker nil))))
+        (when existing (set-marker existing nil))))))
+
+(defun orgx-entry-resolve-question (response log-note expected-response &optional pos)
+  "Resolve the question at POS with RESPONSE and a short LOG-NOTE.
+EXPECTED-RESPONSE must match the current Response child body.  Identical
+answered retries preserve history without adding duplicate log entries."
+  (unless (and (org-string-nw-p response) (org-string-nw-p log-note))
+    (user-error "A substantive response and resolution log note are required"))
+  (orgx--entry-body-drawers response)
+  (orgx--with-entry pos
+    (unless (and (member "question" (org-get-tags))
+                 (member (org-get-todo-state) '("QUESTION" "ANSWERED")))
+      (user-error "Target must be a QUESTION or ANSWERED entry tagged question"))
+    (let* ((child (orgx--entry-find-child "Response"))
+           (current (if child (plist-get (orgx-entry-get child) :body) "")))
+      (if (and (equal (org-get-todo-state) "ANSWERED")
+               (equal current (string-trim response)))
+          (list :requested_state "ANSWERED" :blocked :json-false :response current)
+        (unless (equal expected-response current)
+          (signal 'orgx-entry-error (list "Expected response does not match" "conflict")))
+        (atomic-change-group
+          (setq child (or child (orgx--entry-ensure-child "Response")))
+          (orgx-entry-edit current response nil nil child)
+          (let ((result (orgx-entry-set-todo "ANSWERED" nil log-note)))
+            (unless (eq t (plist-get result :logged))
+              (orgx-entry-log-note
+               (if (eq t (plist-get result :blocked))
+                   (concat "Resolution blocked: " log-note) log-note)))
+            (append result (list :response (string-trim response)
+                                 :partial_failure (plist-get result :blocked)))))))))
 
 (provide 'orgx)
 ;;; orgx.el ends here
