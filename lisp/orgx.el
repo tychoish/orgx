@@ -1446,9 +1446,14 @@ Preserve the entry's TODO state and body, and do not open a note editor."
 (defun orgx-entry-refresh-statistics (&optional pos)
   "Refresh statistics in the subtree at POS and its ancestors only."
   (orgx--with-entry pos
-    (save-restriction
-      (org-narrow-to-subtree)
-      (org-update-statistics-cookies t))
+    ;; Org < 9.7 `org-update-checkbox-count' widens the buffer even when
+    ;; narrowed, so refresh heading by heading within explicit bounds.
+    (org-map-region
+     (lambda ()
+       (org-update-checkbox-count)
+       (org-update-parent-todo-statistics))
+     (org-entry-beginning-position)
+     (save-excursion (org-end-of-subtree t t)))
     (org-update-checkbox-count)
     (org-update-parent-todo-statistics)))
 

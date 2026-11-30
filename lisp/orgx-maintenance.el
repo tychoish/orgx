@@ -91,14 +91,27 @@ are reported as unverified; they are never opened."
                 ((equal type "fuzzy")
                  (if (or (string-prefix-p "/" path) (string-prefix-p "(" path))
                      (emit link "unverified-target" "info" path)
-                   (unless (save-excursion
+                   (unless (or (and (string-prefix-p "*" path)
+                                    ;; Org < 9.7 matches headline searches
+                                    ;; case-sensitively; match them here.
+                                    (let ((words (split-string (substring path 1))))
+                                      (org-element-map tree 'headline
+                                        (lambda (headline)
+                                          (equal (mapcar #'downcase words)
+                                                 (mapcar #'downcase
+                                                         (split-string
+                                                          (org-element-property
+                                                           :raw-value headline)))))
+                                        nil t)))
+                               (save-excursion
                              (save-match-data
-                               (let ((org-link-search-must-match-exact-headline nil)
+                               (let ((case-fold-search t)
+                                     (org-link-search-must-match-exact-headline nil)
                                      (org-execute-file-search-functions nil))
                                  (condition-case nil
                                      (org-link-search path
                                                       (+ 2 (org-element-property :begin link)) t)
-                                   (error nil)))))
+                                   (error nil))))))
                      (emit link "missing-local-target" "error" path))))
                 ((and (member type '("id" "file" "denote"))
                       (not (and (equal type "id") (map-elt ids path))))
