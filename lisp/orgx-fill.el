@@ -195,6 +195,13 @@ non-nil when the buffer changed."
 ;; suppression list is extended so aggressive filling honors this policy.
 (defvar afp-suppress-fill-pfunction-list)
 
+;; Registered on `aggressive-fill-paragraph-mode-hook' so the suppression list
+;; is extended once that package is actually in use.
+(defun orgx-fill--extend-afp-suppression ()
+  "Add `orgx-fill-suppressed-p' to `afp-suppress-fill-pfunction-list'."
+  (when (boundp 'afp-suppress-fill-pfunction-list)
+    (add-to-list 'afp-suppress-fill-pfunction-list #'orgx-fill-suppressed-p)))
+
 ;;;###autoload
 (define-minor-mode orgx-fill-guard-mode
   "Apply the orgx fill policy to `orgx-fill-advised-functions'.
@@ -208,8 +215,12 @@ extended with `orgx-fill-suppressed-p' as well."
               (advice-remove fn #'orgx-fill--ad-guard)))
           orgx-fill-advised-functions)
   (if orgx-fill-guard-mode
-      (with-eval-after-load 'aggressive-fill-paragraph
-        (add-to-list 'afp-suppress-fill-pfunction-list #'orgx-fill-suppressed-p))
+      (progn
+        (add-hook 'aggressive-fill-paragraph-mode-hook
+                  #'orgx-fill--extend-afp-suppression)
+        (orgx-fill--extend-afp-suppression))
+    (remove-hook 'aggressive-fill-paragraph-mode-hook
+                 #'orgx-fill--extend-afp-suppression)
     (when (boundp 'afp-suppress-fill-pfunction-list)
       (setq afp-suppress-fill-pfunction-list
             (remq #'orgx-fill-suppressed-p afp-suppress-fill-pfunction-list)))))
