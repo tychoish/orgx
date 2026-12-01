@@ -758,22 +758,36 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
 
 (ert-deftest orgx-babel-setup-test ()
   "Test that orgx-babel-setup loads all requested languages and defines aliases."
-  (let ((alias-features '(ob-golang ob-elisp ob-javascript))
+  (let ((alias-features '(ob-golang ob-elisp ob-sh ob-javascript))
+        (org-src-lang-modes (copy-tree org-src-lang-modes))
         (saved-languages (default-value 'org-babel-load-languages)))
     (unwind-protect
         (progn
           (setq-default org-babel-load-languages
-                        '((golang . t) (elisp . t) (javascript . t)))
+                        '((golang . t) (elisp . t) (sh . t) (javascript . t)
+                          (python . t) (shell . t) (ruby . t) (perl . nil)))
           (dolist (feature alias-features)
             (should-not (featurep feature)))
           (orgx-babel-setup)
-          (orgx-babel-setup)
+          (let ((languages (copy-tree org-babel-load-languages))
+                (modes (copy-tree org-src-lang-modes)))
+            (orgx-babel-setup)
+            (should (equal org-babel-load-languages languages))
+            (should (equal org-src-lang-modes modes)))
           (dolist (feature alias-features)
             (should-not (featurep feature)))
-          (dolist (alias '(golang elisp javascript))
+          (dolist (alias '(golang elisp sh javascript))
             (should-not (assq alias org-babel-load-languages)))
-          (dolist (language '(python emacs-lisp dot js go rust))
-            (should (assq language org-babel-load-languages))))
+          (dolist (language '(python emacs-lisp shell dot js go rust))
+            (should (eq t (alist-get language org-babel-load-languages)))
+            (should (= 1 (cl-count language org-babel-load-languages
+                                   :key #'car))))
+          (should (equal (assq 'ruby org-babel-load-languages) '(ruby . t)))
+          (should (equal (assq 'perl org-babel-load-languages) '(perl)))
+          (dolist (mode '(("golang" . go) ("python" . python)
+                          ("elisp" . emacs-lisp) ("shell" . sh)
+                          ("javascript" . js) ("rust" . rust)))
+            (should (member mode org-src-lang-modes))))
       (setq-default org-babel-load-languages saved-languages)))
   (with-temp-buffer
     (org-mode)
@@ -781,12 +795,44 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
     (goto-char (point-min))
     (let ((org-confirm-babel-evaluate nil))
       (should (equal (org-babel-execute-src-block) 3))))
-  (dolist (mode '(("golang" . go) ("elisp" . emacs-lisp)
-                  ("javascript" . js) ("rust" . rust)))
-    (should (member mode org-src-lang-modes)))
   (should (fboundp 'org-babel-execute:golang))
   (should (fboundp 'org-babel-execute:elisp))
   (should (fboundp 'org-babel-execute:javascript)))
+
+(ert-deftest orgx-babel-setup-overrides-disabled-defaults-test ()
+  "Enable supported languages once, preserving unrelated user settings."
+  (let ((saved-languages (default-value 'org-babel-load-languages))
+        (org-src-lang-modes (copy-tree org-src-lang-modes)))
+    (unwind-protect
+        (progn
+          (setq-default org-babel-load-languages
+                        '((python) (shell) (ruby . t) (perl)))
+          (orgx-babel-setup)
+          (dolist (language '(python shell))
+            (should (eq t (alist-get language org-babel-load-languages)))
+            (should (= 1 (cl-count language org-babel-load-languages
+                                   :key #'car))))
+          (should (equal (assq 'ruby org-babel-load-languages) '(ruby . t)))
+          (should (equal (assq 'perl org-babel-load-languages) '(perl))))
+      (setq-default org-babel-load-languages saved-languages))))
+
+(ert-deftest orgx-babel-shell-execution-test ()
+  "Execute shell blocks through both canonical and shorthand names."
+  (let ((saved-languages (default-value 'org-babel-load-languages))
+        (org-src-lang-modes (copy-tree org-src-lang-modes)))
+    (unwind-protect
+        (progn
+          (orgx-babel-setup)
+          (dolist (language '("shell" "sh"))
+            (with-temp-buffer
+              (orgx-test--org-mode)
+              (insert (format "#+begin_src %s :results output\nprintf 'orgx-shell-ok'\n#+end_src\n"
+                              language))
+              (goto-char (point-min))
+              (let ((org-confirm-babel-evaluate nil))
+                (should (equal (org-babel-execute-src-block)
+                               "orgx-shell-ok"))))))
+      (setq-default org-babel-load-languages saved-languages))))
 
 (ert-deftest orgx-set-notes-directory-test ()
   "Test setting the notes directory updates related paths."

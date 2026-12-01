@@ -1050,15 +1050,19 @@ Return t on success, or signal `user-error' describing a collision."
   ;; Aliases use the canonical backends and have no corresponding ob-* files.
   (org-babel-do-load-languages
    'org-babel-load-languages
-   (append (seq-remove (lambda (language)
-                         (memq (car language) '(golang elisp javascript)))
-                       org-babel-load-languages)
-           '((python . t)
-             (emacs-lisp . t)
-             (dot . t)
-             (js . t)
-             (go . t)
-             (rust . t))))
+   (seq-uniq
+    (thread-last
+      org-babel-load-languages
+      (seq-remove (lambda (language)
+                    (memq (car language) '(golang elisp sh javascript))))
+      (append '((python . t)
+                (emacs-lisp . t)
+                (shell . t)
+                (dot . t)
+                (js . t)
+                (go . t)
+                (rust . t))))
+    (lambda (left right) (eq (car left) (car right)))))
   (unless (fboundp 'org-babel-execute:golang)
     (defalias 'org-babel-execute:golang #'org-babel-execute:go))
   (unless (fboundp 'org-babel-execute:elisp)
@@ -1066,7 +1070,9 @@ Return t on success, or signal `user-error' describing a collision."
   (unless (fboundp 'org-babel-execute:javascript)
     (defalias 'org-babel-execute:javascript #'org-babel-execute:js))
   (add-to-list 'org-src-lang-modes '("golang" . go))
+  (add-to-list 'org-src-lang-modes '("python" . python))
   (add-to-list 'org-src-lang-modes '("elisp" . emacs-lisp))
+  (add-to-list 'org-src-lang-modes '("shell" . sh))
   (add-to-list 'org-src-lang-modes '("javascript" . js))
   (add-to-list 'org-src-lang-modes '("rust" . rust)))
 
