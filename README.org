@@ -71,6 +71,8 @@ task's TODO state or body.
 - [[file:docs/refile-agent.org][Refile to Agent Shell]]: Send an Org subtree to an agent-shell queue from =org-refile=.
 - [[file:docs/refile-denote.org][Refile to Denote]]: Refile Org subtrees to Denote notes from =org-refile=.
 - [[file:docs/orgx-mode.org][orgx-mode Buffer Settings]]: Visual line and table shrinking defaults.
+- [[file:docs/diff-apply.org][Diff-Apply Org Babel Language]]: Native =diff-apply= Babel block type for reviewing and applying unified diff hunks in Emacs.
+- [[file:docs/diff-review-loop.org][Org Diff Review Loop]]: Resumable ~hitl-plan~ review loop derived from editing-plan notes.
 
 * Keybindings
 

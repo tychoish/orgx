@@ -1,0 +1,70 @@
+#+title: Diff-Apply Org Babel Language
+#+author: tychoish
+#+language: en
+
+=orgx-diff.el= provides the =diff-apply= Org Babel language so Org notes can carry unified diffs as executable source blocks without shelling out to =patch=.
+
+Executing a =diff-apply= block applies its hunks directly through Emacs buffers, so open buffers never go stale, edits undo as a single atomic change group, and =#+RESULTS:= records a per-hunk status table.
+
+* Authoring a Block
+
+=diff-apply= registers =diff= in ~org-src-lang-modes~ for fontification and =C-c '= editing, while leaving plain =diff= blocks non-executable.
+
+You can author a block by hand or generate one with ~orgx-diff-insert-block~ (which uses ~diff-no-select~ with three lines of context and computes relative =:file= and =:dir= headers):
+
+#+begin_src diff-apply :file notes.org :dir . :dry-run yes
+--- a/notes.org
++++ b/notes.org
+@@ -1,3 +1,3 @@
+ * Heading
+-old text
++new text
+#+end_src
+
+Execute the block with =C-c C-c=. Blank context lines whose trailing space was stripped by save hooks are automatically restored from the hunk header's line counts before parsing.
+
+* Header Arguments
+
+| Header      | Default                              | Purpose                                                                |
+|-------------+--------------------------------------+------------------------------------------------------------------------|
+| =:file=     | from diff headers                    | Target path or Denote identifier (=YYYYMMDDTHHMMSS=).                  |
+| =:dir=      | Org file's directory                 | Root directory for resolving targets and enforcing path containment.   |
+| =:strip=    | =auto=                               | Leading path components to drop from diff headers (=auto= drops 1 for =a/= + =b/=). |
+| =:fuzz=     | =none= (~orgx-diff-default-fuzz~)    | =none= requires exact context; =whitespace= allows whitespace-only reflow matches. |
+| =:partial=  | =nil=                                | =nil= applies all-or-nothing; =t= applies clean hunks and reports others. |
+| =:save=     | =if-clean= (~orgx-diff-default-save~) | =if-clean= saves unless target buffer had unsaved edits; =t= always saves; =nil= never saves. |
+| =:dry-run=  | =nil=                                | Classify and report statuses without modifying the target or prompting. |
+| =:preview=  | =nil=                                | Open ~ediff-buffers~ on target vs would-be result before asking confirmation. |
+| =:todo=     | =nil=                                | Set enclosing heading's TODO state (e.g. =DONE=) via ~org-todo~ on a clean result. |
+
+* Hunk Statuses
+
+Each hunk in =#+RESULTS:= reports one of the following statuses:
+
+| Status            | Meaning                                                                |
+|-------------------+------------------------------------------------------------------------|
+| =pending=         | Dry-run: exact match found; would apply cleanly at the reported offset. |
+| =applied=         | Hunk applied cleanly at the reported line offset.                      |
+| =already-applied= | Exact new text is already present and old text is absent (counts as clean). |
+| =no-match=        | Neither old nor new text matched (including altered context words).    |
+| =ambiguous=       | Multiple exact matches exist and the nearest is not at offset 0.       |
+| =approximate=     | Matched only after normalizing whitespace; refused unless =:fuzz whitespace=. |
+| =both-present=    | Both old and new text exist in the target; refused rather than guessing. |
+| =unsupported=     | Whole-file operation (new file, deletion, rename/copy, or binary patch). |
+| =refused=         | Target escaped =:dir=, violated symlink containment, or failed MCP allowlist. |
+
+A block outcome is clean when every hunk is =applied= or =already-applied= (or =approximate= when =:fuzz whitespace= allows it).
+
+* Safety Model
+
+- *Path containment before visiting*: ~orgx-diff-resolve-target~ resolves symlinks via ~file-truename~ on strings and refuses targets outside =:dir= (or outside ~orgx-bulk-file-allowed-p~ under MCP restriction) before any buffer is opened.
+- *Unbypassable confirmation*: Confirmation runs inside ~org-babel-execute:diff-apply~ using a dry-run prompt (e.g. =Apply 2 hunks to doc.org (offsets 0, +3)?=), even when ~org-confirm-babel-evaluate~ is nil.
+- *Unattended guard*: Batch and non-interactive callers are refused unless ~orgx-diff-allow-unattended~ is non-nil (or an explicit ~:confirm~ callback is passed to ~orgx-diff-run-block~).
+- *Visiting buffer preservation*: Clean or unvisited buffers save under =if-clean=; pre-modified visiting buffers receive the edit in-buffer without flushing unrelated unsaved edits to disk.
+- *MCP separation*: ~org_diff_block_status~ (read-only dry run without creating buffers) and ~org_diff_block_create~ (inserts blocks) never modify target files or execute blocks.
+
+* Known Limits
+
+- Re-running a block after neighboring hunks altered its shared context reports =no-match= rather than =already-applied=, because exact context can no longer distinguish the two from text alone.
+- Duplicated regions become =ambiguous= whenever line offsets shift away from 0.
+- Whole-file diffs (creation, deletion, renames, binary patches) are reported as =unsupported= in v1.

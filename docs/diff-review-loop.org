@@ -1,0 +1,58 @@
+#+title: Org Diff Review Loop
+#+author: tychoish
+#+language: en
+
+=orgx-diff= connects editing-plan Org notes to the ~hitl-plan~ engine so a reviewer can step through proposed =diff-apply= edits one heading at a time, interrupt and resume at any point, and record outcomes back into the note.
+
+* Shape of an Editing-Plan Note
+
+An editing-plan note is an ordinary Org file whose open TODO headings state a problem in prose and carry one or more =diff-apply= source blocks proposing the edit. Headings tagged =:question:= remain open after applying their hunks until answered substantively.
+
+Each task heading needs a stable identity (=CUSTOM_ID=, or else =ID=) so steps remain anchored across edits and reordering. Headings without an identity are reported by ~orgx-diff-plan-collect~; run ~orgx-fill-custom-ids~ (for example with prefix ="task-"=) or the MCP tool =org_fill_custom_ids= to populate missing identities without altering existing ones or links.
+
+* Deriving a Plan
+
+Run =M-x orgx-diff-plan-create= (or call ~(orgx-diff-plan-create FILE)~) to derive a ~hitl-plan~ in the =orgx-diff= domain stored under ~orgx-diff-plan-directory~:
+
+- Collects every open heading that contains =diff-apply= blocks, in heading order.
+- Skips headings that are already done or have no =diff-apply= blocks.
+- Stores one step per heading, carrying =(:file :id :block-index)= and SHA-256 digests of every normalized block body under that heading.
+- Reuses an existing in-progress plan for the same file instead of duplicating steps.
+
+The domain also registers ~:regenerate~ so =g=/=R= in ~hitl-plan-mode~ rebuilds steps after the note changes.
+
+* Reviewing and Resuming
+
+Execute the plan with ~hitl-plan-execute~ (or from ~hitl-plan-resume~ / ~hitl-plan-mode~ / =agent-shell-queue=). For each pending heading, the =*orgx-diff-review*= buffer presents:
+
+- The heading title, state, tags, and identity.
+- The heading's problem prose.
+- Each =diff-apply= block body and its dry-run status table.
+
+The reviewer chooses one action per step:
+
+| Choice          | Behavior                                                              |
+|-----------------+-----------------------------------------------------------------------|
+| =accept=        | Verifies block digests, applies all blocks for the heading, syncs note. |
+| =edit=          | Opens the block for editing, refreshes digests, and re-presents step. |
+| =skip=          | Prompts for optional reason, logs skip on heading, leaves state TODO. |
+| =needs-input=   | Adds =:needs_input:= tag and LOGBOOK note, keeps step pending.        |
+| =show-in-ediff= | Opens ~ediff-buffers~ on target vs would-be result, then re-prompts.  |
+| =quit=          | Pauses cleanly; resuming continues at the first pending step.         |
+
+* Note Write-Back
+
+After each decision, outcomes are recorded on the source heading:
+
+- *Clean apply*: marks the heading =DONE= (unless tagged =:question:=) and appends a LOGBOOK note with the per-hunk status table.
+- *Skip*: leaves the heading =TODO= and logs =Skipped: <reason>= in LOGBOOK.
+- *Needs input*: leaves the heading =TODO=, applies the =:needs_input:= tag, and logs =Needs input: <note>= in LOGBOOK.
+
+* Trust Model for MCP Plans
+
+Plans created via =orgx_diff_plan_create= carry =:origin mcp=:
+
+- They are not approved for unattended execution (~hitl-plan-approved-p~ is nil unless the user approves in ~hitl-plan-mode~ or sets ~hitl-plan-agent-may-apply~).
+- ~:sanitize-target~ re-derives the file, heading, and block digests from the note itself and enforces ~orgx-bulk-file-allowed-p~.
+- Before applying, the digest guard checks every block against the digest captured at plan creation; any modified block is refused with step status =changed=.
+- =orgx_diff_plan_status= is read-only; no MCP tool executes a =diff-apply= block or an =orgx-diff= plan.
