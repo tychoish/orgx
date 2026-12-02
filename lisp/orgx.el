@@ -1074,7 +1074,8 @@ Return t on success, or signal `user-error' describing a collision."
   (add-to-list 'org-src-lang-modes '("elisp" . emacs-lisp))
   (add-to-list 'org-src-lang-modes '("shell" . sh))
   (add-to-list 'org-src-lang-modes '("javascript" . js))
-  (add-to-list 'org-src-lang-modes '("rust" . rust)))
+  (add-to-list 'org-src-lang-modes '("rust" . rust))
+  (require 'orgx-diff))
 
 (defcustom orgx-global-managed-settings
   `((org-rst-headline-underline-characters . ,(list ?= ?- ?~ ?' ?^ ?`))
