@@ -928,9 +928,9 @@ Activates `orgx-command-map' under \\`C-c o'."
 
 (defvar orgx-todo-keywords
   '((sequence "TODO(t)" "INPROGRESS(n!)" "BLOCKED(b!)" "HOLD(h!)" "|"
-              "DONE(d!)" "INCOMPLETE(i@!)" "SKIPPED(s!)" "CANCELED(x!)")
+              "DONE(d!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "CANCELED(x!)")
     (sequence "QUESTION(q)" "CONSIDER(c)" "MUST(m)" "|"
-              "ANSWERED(a@!)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@!)" "SKIPPED(s!)" "REJECTED(r!@)" "DISMISSED(p!)"))
+              "ANSWERED(a@)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "REJECTED(r!)" "DISMISSED(p!)"))
   "Default todo keywords for orgx GTD workflow.")
 
 ;;;###autoload
