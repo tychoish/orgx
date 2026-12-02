@@ -43,6 +43,7 @@
 (require 'orgx-bulk-buffer)
 (require 'orgx-denote)
 (require 'orgx-fill)
+(require 'orgx-custom-id)
 (require 'orgx-maintenance)
 
 (defvar orgx-mcp-service
@@ -576,6 +577,30 @@ KEYS are the required string arguments.  FILE must be allowed (see
                              (eq (plist-get args :dry_run) t))))
     (list :file (plist-get res :file)
           :changed (if (plist-get res :changed) t :false))))
+
+(mcpkit-register-tool 'org_fill_custom_ids 'orgx
+  :description "Assign slugged CUSTOM_ID properties to headings in FILE that lack one. Saves unless DRY_RUN is true; refuses buffers with unsaved changes."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string" :description "Org file to populate")
+                               :scope (:type "string" :description "Scope: file (default)")
+                               :only_todo (:type "boolean" :description "Only headings with a TODO keyword")
+                               :prefix (:type "string" :description "Optional prefix for generated IDs")
+                               :dry_run (:type "boolean" :description "Return proposed IDs without modifying the file"))
+                  :required ["file"])
+  (let* ((args (hitl-plan-mcp-denull args))
+         (file (orgx-bulk--check-file (plist-get args :file)))
+         (res (orgx-fill-custom-ids-in-file
+               file
+               :scope (or (plist-get args :scope) "file")
+               :only-todo (eq (plist-get args :only_todo) t)
+               :prefix (plist-get args :prefix)
+               :dry-run (eq (plist-get args :dry_run) t))))
+    (list :file (plist-get res :file)
+          :changed (if (plist-get res :changed) t :false)
+          :dry_run (if (plist-get res :dry_run) t :false)
+          :assigned (vconcat (mapcar (lambda (pair)
+                                       (list :heading (car pair) :custom_id (cdr pair)))
+                                     (plist-get res :assigned))))))
 
 (provide 'orgx-mcp)
 ;;; orgx-mcp.el ends here

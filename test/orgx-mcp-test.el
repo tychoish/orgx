@@ -120,7 +120,7 @@ Signal an error carrying the handler's error message on failure."
                          "bulk_plan_status" "bulk_plan_discard" "bulk_plan_execute"
                          "org_heading_get" "org_heading_set_property"
                          "org_heading_set_todo" "org_heading_append_note"
-                         "org_fill_file"))))
+                         "org_fill_file" "org_fill_custom_ids"))))
 
 (ert-deftest orgx-mcp-capture-tools-test ()
   (let ((calls nil))
@@ -1084,5 +1084,28 @@ Signal an error carrying the handler's error message on failure."
       (should (eq t (plist-get result :partial_failure)))
       (should (eq :json-false (plist-get result :saved)))
       (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file))))))
+
+(ert-deftest orgx-mcp-fill-custom-ids-test ()
+  (orgx-mcp-test--with-file f "* TODO Alpha\n* Plain Beta\n* TODO Alpha\n"
+    (let ((dry (orgx-mcp-test--call "org_fill_custom_ids"
+                                    (list :file f :only_todo t :prefix "task-" :dry_run t))))
+      (should (eq :false (plist-get dry :changed)))
+      (should (eq t (plist-get dry :dry_run)))
+      (should (= 2 (length (plist-get dry :assigned))))
+      (should (equal (orgx-mcp-test--text f) "* TODO Alpha\n* Plain Beta\n* TODO Alpha\n")))
+    (let ((res (orgx-mcp-test--call "org_fill_custom_ids"
+                                    (list :file f :only_todo t :prefix "task-"))))
+      (should (eq t (plist-get res :changed)))
+      (should (= 2 (length (plist-get res :assigned))))
+      (let ((second (orgx-mcp-test--call "org_fill_custom_ids"
+                                         (list :file f :only_todo t :prefix "task-"))))
+        (should (eq :false (plist-get second :changed)))
+        (should (= 0 (length (plist-get second :assigned))))))))
+
+(ert-deftest orgx-mcp-fill-custom-ids-refuses-modified-buffer-test ()
+  (orgx-mcp-test--with-file f "* TODO Alpha\n"
+    (with-current-buffer (find-file-noselect f)
+      (insert "unsaved\n"))
+    (should-error (orgx-mcp-test--call "org_fill_custom_ids" (list :file f)))))
 
 ;;; orgx-mcp-test.el ends here
