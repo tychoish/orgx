@@ -27,6 +27,7 @@
 ;;; Code:
 
 (require 'org-element)
+(require 'orgx)
 (require 'seq)
 (require 'subr-x)
 
@@ -184,6 +185,17 @@ non-nil when the buffer changed."
             (goto-char start)
             (forward-line 1)))))
     (not (equal before (buffer-hash)))))
+
+(defun orgx-fill-file (file &optional column dry-run)
+  "Fill paragraphs in FILE to COLUMN, saving unless DRY-RUN is non-nil.
+Refuses modified visiting buffers and reverts clean visiting buffers
+after saving.  Returns `(:file PATH :changed BOOL)'."
+  (let ((res (orgx--rewrite-file
+              file #'set-auto-mode
+              (lambda () (orgx-fill-buffer column))
+              dry-run)))
+    (list :file (plist-get res :file)
+          :changed (or (plist-get res :changed) (plist-get res :result)))))
 
 (defun orgx-fill--ad-guard (fn &rest args)
   "Around advice for FN: apply the fill policy before filling with ARGS."

@@ -1393,6 +1393,24 @@ Create it, one level deeper, at the end of the subtree when missing."
             (insert (make-string (1+ level) ?*) " " title "\n")
             start)))))
 
+(defun orgx--entry-append-text (text &optional pos blank-line)
+  "Insert TEXT at the end of the direct body of entry at POS.
+Places TEXT after existing drawers and body text, before trailing blank
+lines and child headings.  When BLANK-LINE is non-nil, ensure a blank
+line precedes TEXT."
+  (orgx--with-entry pos
+    (let ((head (point))
+          (end (orgx--entry-body-end)))
+      (goto-char end)
+      (when (and (eobp) (not (bolp))) (insert "\n"))
+      ;; Sit after existing body text but before trailing blank lines.
+      (skip-chars-backward " \t\n" head)
+      (end-of-line)
+      (if (eobp) (insert "\n") (forward-char 1))
+      (when (and blank-line (not (looking-at-p "^$")))
+        (insert "\n"))
+      (insert text))))
+
 (defun orgx-entry-append-note (note &optional pos target-section)
   "Append NOTE as \"- [TIMESTAMP] NOTE\" to the body of the entry at POS.
 The note goes after the entry's drawers (PROPERTIES, LOGBOOK) and before
@@ -1403,18 +1421,38 @@ of that title instead, which is created when missing."
   (orgx--with-entry pos
     (when target-section
       (goto-char (orgx--entry-ensure-child target-section)))
-    (let* ((head (point))
-           (end (orgx--entry-body-end))
-           (text (concat "- " (format-time-string "[%Y-%m-%d %a %H:%M]") " "
-                         (replace-regexp-in-string "\r\n\\|\r\\|\n" "\n  " (string-trim-right note) t t)
-                         "\n")))
-      (goto-char end)
-      (when (and (eobp) (not (bolp))) (insert "\n"))
-      ;; Sit after existing body text but before trailing blank lines.
-      (skip-chars-backward " \t\n" head)
-      (end-of-line)
-      (if (eobp) (insert "\n") (forward-char 1))
-      (insert text))))
+    (orgx--entry-append-text
+     (concat "- " (format-time-string "[%Y-%m-%d %a %H:%M]") " "
+             (replace-regexp-in-string "\r\n\\|\r\\|\n" "\n  "
+                                       (string-trim-right note) t t)
+             "\n"))))
+
+(defun orgx--rewrite-file (file mode-fn fn &optional dry-run)
+  "Run FN in a temp buffer loaded with FILE after calling MODE-FN.
+Refuses modified visiting buffers.  Writes FILE and reverts any clean
+visiting buffer when buffer text changed and DRY-RUN is nil.  Returns
+`(:file PATH :changed BOOL :result VAL)'."
+  (let* ((path (expand-file-name file))
+         (visiting (find-buffer-visiting path)))
+    (unless (file-exists-p path)
+      (user-error "File not found: %s" path))
+    (when (and visiting (buffer-modified-p visiting))
+      (user-error "Buffer visiting %s has unsaved changes" path))
+    (with-temp-buffer
+      (insert-file-contents path)
+      (let ((enable-local-variables nil)
+            (enable-dir-local-variables nil)
+            (buffer-file-name path))
+        (funcall mode-fn))
+      (let* ((before (buffer-hash))
+             (result (funcall fn))
+             (changed (not (equal before (buffer-hash)))))
+        (when (and changed (not dry-run))
+          (write-region (point-min) (point-max) path)
+          (when visiting
+            (with-current-buffer visiting
+              (revert-buffer t t t))))
+        (list :file path :changed changed :result result)))))
 
 (defun orgx-entry-log-note (note &optional pos)
   "Record NOTE in the entry at POS using Org's native LOGBOOK facility.
