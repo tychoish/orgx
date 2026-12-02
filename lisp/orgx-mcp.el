@@ -44,6 +44,7 @@
 (require 'orgx-denote)
 (require 'orgx-fill)
 (require 'orgx-custom-id)
+(require 'orgx-diff)
 (require 'orgx-maintenance)
 
 (defvar orgx-mcp-service
@@ -601,6 +602,106 @@ KEYS are the required string arguments.  FILE must be allowed (see
           :assigned (vconcat (mapcar (lambda (pair)
                                        (list :heading (car pair) :custom_id (cdr pair)))
                                      (plist-get res :assigned))))))
+
+;;; Diff-Apply Block and Review Loop Tools
+
+(defun orgx-mcp--diff-match-prop (args)
+  "Return the `:match_property' string from ARGS, defaulting to \"CUSTOM_ID\"."
+  (let ((prop (plist-get args :match_property)))
+    (if (and (stringp prop) (not (string-empty-p prop))) prop "CUSTOM_ID")))
+
+(mcpkit-register-tool 'org_diff_block_status 'orgx
+  :description "Dry-run diff-apply blocks under a heading in FILE and return per-hunk statuses without modifying any target or creating buffers."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string" :description "Org note file containing the heading")
+                               :match_property (:type "string" :description "Property identifying the heading (default CUSTOM_ID)")
+                               :match_value (:type "string" :description "Property value identifying the heading")
+                               :block_index (:type "integer" :description "Optional 0-based block index under the heading"))
+                  :required ["file" "match_value"])
+  (orgx-mcp--entry-guard
+    (orgx-mcp--string-args args '(:file :match_value))
+    (let* ((enable-local-variables nil)
+           (enable-dir-local-variables nil)
+           (hitl-plan-restricted t)
+           (res (orgx-diff-block-status-in-file
+                 (orgx-bulk--check-file (plist-get args :file))
+                 (orgx-mcp--diff-match-prop args)
+                 (plist-get args :match_value)
+                 (plist-get args :block_index))))
+      (list :file (plist-get res :file)
+            :match_property (plist-get res :match_property)
+            :match_value (plist-get res :match_value)
+            :blocks
+            (vconcat
+             (mapcar
+              (lambda (blk)
+                (list :index (plist-get blk :index)
+                      :clean (if (plist-get blk :clean) t :json-false)
+                      :results
+                      (vconcat
+                       (mapcar (lambda (r)
+                                 (list :hunk (plist-get r :index)
+                                       :file (plist-get r :file)
+                                       :status (symbol-name (plist-get r :status))
+                                       :offset (or (plist-get r :offset) :null)))
+                               (plist-get blk :results)))))
+              (plist-get res :blocks)))))))
+
+(mcpkit-register-tool 'org_diff_block_create 'orgx
+  :description "Insert a diff-apply source block under a heading in FILE from target_file plus old_text/new_text or a raw diff. Never modifies target_file."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string" :description "Org note file where the block is inserted")
+                               :match_property (:type "string" :description "Property identifying the heading (default CUSTOM_ID)")
+                               :match_value (:type "string" :description "Property value identifying the heading")
+                               :target_file (:type "string" :description "Target file the diff applies to")
+                               :old_text (:type "string" :description "Original text in target_file")
+                               :new_text (:type "string" :description "Replacement text")
+                               :diff (:type "string" :description "Raw unified diff body (alternative to old_text/new_text)")
+                               :dir (:type "string" :description "Optional :dir root for the block"))
+                  :required ["file" "match_value" "target_file"])
+  (orgx-mcp--entry-guard
+    (orgx-mcp--string-args args '(:file :match_value :target_file))
+    (let ((enable-local-variables nil)
+          (enable-dir-local-variables nil))
+      (orgx-diff-create-block-in-file
+       (orgx-bulk--check-file (plist-get args :file))
+       (orgx-mcp--diff-match-prop args)
+       (plist-get args :match_value)
+       (orgx-bulk--check-file (plist-get args :target_file))
+       :old-text (plist-get args :old_text)
+       :new-text (plist-get args :new_text)
+       :diff (plist-get args :diff)
+       :dir (plist-get args :dir)))))
+
+(mcpkit-register-tool 'orgx_diff_plan_create 'orgx
+  :description "Derive a restricted MCP-origin hitl review plan in the orgx-diff domain from editing-plan note FILE."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string" :description "Editing-plan Org file")
+                               :description (:type "string" :description "Optional plan description")
+                               :show (:type "boolean" :description "Open review buffer without selecting it (default true)"))
+                  :required ["file"])
+  (hitl-plan-mcp--guard
+    (orgx-mcp--string-args args '(:file))
+    (let ((file (file-truename (orgx-bulk--check-file (plist-get args :file)))))
+      (if-let* ((existing (orgx-diff-find-active-plan file)))
+          (progn
+            (when (hitl-plan-mcp-show-p args)
+              (hitl-plan-mcp--show existing))
+            (hitl-plan-summary existing))
+        (hitl-plan-mcp-create
+         :domain "orgx-diff"
+         :scope (list :file file)
+         :ops '((:op "apply"))
+         :description (or (plist-get args :description)
+                          (format "Diff review: %s" (file-name-nondirectory file)))
+         :show (plist-get args :show))))))
+
+(mcpkit-register-tool 'orgx_diff_plan_status 'orgx
+  :description "Return the current status and step details of an orgx-diff review plan."
+  :input-schema '(:type "object"
+                  :properties (:plan_id (:type "string" :description "Plan ID"))
+                  :required ["plan_id"])
+  (apply #'hitl-plan-mcp-status :domain "orgx-diff" args))
 
 (provide 'orgx-mcp)
 ;;; orgx-mcp.el ends here

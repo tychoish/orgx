@@ -120,7 +120,9 @@ Signal an error carrying the handler's error message on failure."
                          "bulk_plan_status" "bulk_plan_discard" "bulk_plan_execute"
                          "org_heading_get" "org_heading_set_property"
                          "org_heading_set_todo" "org_heading_append_note"
-                         "org_fill_file" "org_fill_custom_ids"))))
+                         "org_fill_file" "org_fill_custom_ids"
+                         "org_diff_block_status" "org_diff_block_create"
+                         "orgx_diff_plan_create" "orgx_diff_plan_status"))))
 
 (ert-deftest orgx-mcp-capture-tools-test ()
   (let ((calls nil))
@@ -1107,5 +1109,91 @@ Signal an error carrying the handler's error message on failure."
     (with-current-buffer (find-file-noselect f)
       (insert "unsaved\n"))
     (should-error (orgx-mcp-test--call "org_fill_custom_ids" (list :file f)))))
+
+(ert-deftest orgx-mcp-diff-block-status-and-create-test ()
+  (let* ((dir (make-temp-file "orgx-mcp-diff-" t))
+         (target (expand-file-name "target.org" dir))
+         (note (expand-file-name "note.org" dir))
+         (orgx-bulk-mcp-allowed-files (list target note))
+         (org-todo-keywords '((sequence "TODO" "|" "DONE"))))
+    (unwind-protect
+        (progn
+          (write-region "line1\nold text\nline3\n" nil target)
+          (write-region "* TODO Fix target\n:PROPERTIES:\n:CUSTOM_ID: fix-1\n:END:\n" nil note)
+          ;; Create block via MCP
+          (let ((created (orgx-mcp-test--call
+                          "org_diff_block_create"
+                          (list :file note
+                                :match_value "fix-1"
+                                :target_file target
+                                :old_text "old text"
+                                :new_text "new text"))))
+            (should (eq t (plist-get created :inserted)))
+            ;; target_file was NOT modified
+            (should (equal (orgx-mcp-test--read target) "line1\nold text\nline3\n")))
+          ;; Status matches Babel dry run and leaves no visiting buffer for target
+          (let ((before-bufs (buffer-list))
+                (status (orgx-mcp-test--call
+                         "org_diff_block_status"
+                         (list :file note :match_value "fix-1"))))
+            (should-not (find-buffer-visiting target))
+            (should (equal (buffer-list) before-bufs))
+            (let* ((blk (aref (plist-get status :blocks) 0))
+                   (row (aref (plist-get blk :results) 0)))
+              (should (eq t (plist-get blk :clean)))
+              (should (equal "pending" (plist-get row :status)))))
+          ;; Created block executes cleanly via Babel
+          (with-current-buffer (find-file-noselect note)
+            (let ((org-mode-hook nil)
+                  (org-confirm-babel-evaluate nil)
+                  (orgx-diff-allow-unattended t))
+              (org-mode)
+              (goto-char (point-min))
+              (re-search-forward "^#\\+begin_src")
+              (org-babel-execute-src-block)
+              (should (equal (orgx-mcp-test--read target)
+                             "line1\nnew text\nline3\n")))))
+      (dolist (f (list target note))
+        (when-let* ((b (find-buffer-visiting f)))
+          (with-current-buffer b (set-buffer-modified-p nil))
+          (kill-buffer b)))
+      (delete-directory dir t))))
+
+(ert-deftest orgx-mcp-diff-plan-create-and-status-test ()
+  (let* ((dir (make-temp-file "orgx-mcp-dplan-" t))
+         (orgx-diff-plan-directory (expand-file-name "plans" dir))
+         (hitl-plan--store (make-hash-table :test #'equal))
+         (hitl-plan-agent-may-apply nil)
+         (target (expand-file-name "target.org" dir))
+         (note (expand-file-name "note.org" dir))
+         (orgx-bulk-mcp-allowed-files (list target note))
+         (org-todo-keywords '((sequence "TODO" "|" "DONE"))))
+    (unwind-protect
+        (progn
+          (write-region "alpha\n" nil target)
+          (write-region
+           (concat "* TODO Change alpha\n:PROPERTIES:\n:CUSTOM_ID: s1\n:END:\n"
+                   "#+begin_src diff-apply :file target.org\n"
+                   "--- a/target.org\n+++ b/target.org\n"
+                   "@@ -1,1 +1,1 @@\n-alpha\n+ALPHA\n#+end_src\n")
+           nil note)
+          (let* ((res (orgx-mcp-test--call
+                       "orgx_diff_plan_create"
+                       (list :file note :show :json-false)))
+                 (pid (plist-get res :plan_id))
+                 (plan (hitl-plan-get pid orgx-diff-plan-directory 'orgx-diff))
+                 (st (orgx-mcp-test--call
+                      "orgx_diff_plan_status"
+                      (list :plan_id pid))))
+            (should plan)
+            (should (hitl-plan-origin-mcp-p plan))
+            (should-not (hitl-plan-approved-p plan))
+            (should (equal pid (plist-get st :plan_id)))
+            (should (= 1 (plist-get (plist-get st :counts) :pending)))))
+      (dolist (f (list target note))
+        (when-let* ((b (find-buffer-visiting f)))
+          (with-current-buffer b (set-buffer-modified-p nil))
+          (kill-buffer b)))
+      (delete-directory dir t))))
 
 ;;; orgx-mcp-test.el ends here

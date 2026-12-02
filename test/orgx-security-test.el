@@ -559,5 +559,135 @@
     (should (string-match-p "^\\*bold\\* and a star \\* in the middle$" text))
     (should (string-match-p "^Time 10:30 not a drawer: yes$" text))))
 
+;;; Finding 14: diff-apply block MCP tools and orgx-diff review loop
+
+(ert-deftest orgx-sec/f14-diff-block-tools-enforce-allowlist-and-read-only ()
+  (orgx-sec-test--with-env
+    (let ((note (expand-file-name "review.org" orgx-sec-test--root))
+          (target (expand-file-name "target.org" orgx-sec-test--root)))
+      (write-region "keep me\n" nil target)
+      (write-region
+       (concat "* TODO Escape relative\n:PROPERTIES:\n:CUSTOM_ID: esc-rel\n:END:\n"
+               "#+begin_src diff-apply :file ../outside.org\n"
+               "--- a/outside.org\n+++ b/outside.org\n@@ -1,1 +1,1 @@\n-TODO\n+HACKED\n#+end_src\n"
+               "* TODO Sensitive path\n:PROPERTIES:\n:CUSTOM_ID: esc-etc\n:END:\n"
+               "#+begin_src diff-apply :file passwd :dir /etc\n"
+               "--- a/passwd\n+++ b/passwd\n@@ -1,1 +1,1 @@\n-root\n+pwn\n#+end_src\n"
+               "* TODO Valid target\n:PROPERTIES:\n:CUSTOM_ID: ok\n:END:\n")
+       nil note)
+      (setq org-agenda-files (list orgx-sec-test--allowed note target))
+      ;; Outside allowlist rejected by org_diff_block_status and org_diff_block_create
+      (should (plist-get (orgx-sec-test--call
+                          "org_diff_block_status"
+                          (list :file orgx-sec-test--outside :match_value "x"))
+                         :error))
+      (should (plist-get (orgx-sec-test--call
+                          "org_diff_block_create"
+                          (list :file note :match_value "ok"
+                                :target_file orgx-sec-test--outside
+                                :old_text "secret" :new_text "hacked"))
+                         :error))
+      (should (plist-get (orgx-sec-test--call
+                          "org_diff_block_create"
+                          (list :file note :match_value "ok"
+                                :target_file orgx-sec-test--victim
+                                :old_text "echo" :new_text "pwn"))
+                         :error))
+      ;; Blocks targeting ../outside.org or /etc/passwd are refused and never visited
+      (let ((before-bufs (buffer-list)))
+        (dolist (cid '("esc-rel" "esc-etc"))
+          (let* ((st (orgx-sec-test--call
+                      "org_diff_block_status"
+                      (list :file note :match_value cid)))
+                 (blk (aref (plist-get st :blocks) 0))
+                 (row (aref (plist-get blk :results) 0)))
+            (should (eq :json-false (plist-get blk :clean)))
+            (should (equal "refused" (plist-get row :status)))))
+        (should-not (find-buffer-visiting orgx-sec-test--outside))
+        (should-not (find-buffer-visiting "/etc/passwd"))
+        (should (equal (buffer-list) before-bufs)))
+      ;; Creating a block never modifies target
+      (let ((res (orgx-sec-test--call
+                  "org_diff_block_create"
+                  (list :file note :match_value "ok"
+                        :target_file target
+                        :old_text "keep me" :new_text "changed"))))
+        (should (eq t (plist-get res :inserted)))
+        (should (equal (orgx-sec-test--read target) "keep me\n")))
+      ;; No registered diff tool executes blocks or plans
+      (let ((tool-names (mapcar #'car (map-pairs (mcpkit-service-tools orgx-mcp-service)))))
+        (should-not (seq-find (lambda (n) (string-match-p "diff.*exec\\|diff.*apply\\|diff.*run" n))
+                              tool-names))))))
+
+(ert-deftest orgx-sec/f14-diff-review-loop-security-and-digest-guard ()
+  (orgx-sec-test--with-env
+    (let* ((orgx-diff-plan-directory (expand-file-name "diff-plans" orgx-sec-test--root))
+           (note (expand-file-name "review.org" orgx-sec-test--root))
+           (target (expand-file-name "target.org" orgx-sec-test--root)))
+      (write-region "original\n" nil target)
+      (write-region
+       (concat "* TODO Legit change\n:PROPERTIES:\n:CUSTOM_ID: s1\n:END:\n"
+               "Prose.\n"
+               "#+begin_src diff-apply :file target.org\n"
+               "--- a/target.org\n+++ b/target.org\n@@ -1,1 +1,1 @@\n-original\n+updated\n#+end_src\n"
+               "* TODO Escaping block\n:PROPERTIES:\n:CUSTOM_ID: s2\n:END:\n"
+               "#+begin_src diff-apply :file ../outside.org\n"
+               "--- a/outside.org\n+++ b/outside.org\n@@ -1,1 +1,1 @@\n-TODO\n+HACKED\n#+end_src\n")
+       nil note)
+      (setq org-agenda-files (list orgx-sec-test--allowed note target))
+      (let* ((created (orgx-sec-test--call
+                       "orgx_diff_plan_create"
+                       (list :file note :show :json-false)))
+             (pid (plist-get created :plan_id))
+             (plan (hitl-plan-get pid orgx-diff-plan-directory 'orgx-diff)))
+        (should (hitl-plan-origin-mcp-p plan))
+        (should-not (hitl-plan-approved-p plan))
+        ;; Cannot execute unattended via hitl-plan-mcp-execute
+        (let ((exec-res (hitl-plan-mcp-execute :plan_id pid :domain "orgx-diff"
+                                               :directory orgx-diff-plan-directory)))
+          (should (equal "awaiting_user_confirmation" (plist-get exec-res :status))))
+        ;; Sanitize target rejects forged targets
+        (let ((valid (hitl-plan-step-target (car (hitl-plan-steps plan)))))
+          (should-error (orgx-diff--domain-sanitize-target
+                         (plist-put (copy-sequence valid) :file orgx-sec-test--outside)))
+          (should-error (orgx-diff--domain-sanitize-target
+                         (plist-put (copy-sequence valid) :digests '("bad"))))
+          (should-error (orgx-diff--domain-sanitize-target
+                         (plist-put (copy-sequence valid) :title "Forged"))))
+        ;; Tampering with block after plan creation refuses with changed
+        (with-current-buffer (find-file-noselect note)
+          (goto-char (point-min))
+          (search-forward "+updated")
+          (replace-match "+tampered")
+          (save-buffer))
+        (let ((seen-body nil)
+              (decisions '(accept accept)))
+          (let ((orgx-diff-review-choice-function
+                 (lambda (summary)
+                   (setq seen-body
+                         (plist-get (plist-get (car (plist-get summary :blocks)) :block) :body))
+                   (pop decisions))))
+            (hitl-plan-execute plan))
+          ;; Step 1 refused as changed, step 2 refused due to path escape -> target & outside untouched
+          (should (eq 'changed (hitl-plan-step-status (nth 0 (hitl-plan-steps plan)))))
+          (should (eq 'failed (hitl-plan-step-status (nth 1 (hitl-plan-steps plan)))))
+          (should (equal (orgx-sec-test--read target) "original\n"))
+          (should (equal (orgx-sec-test--read orgx-sec-test--outside) "* TODO secret\n"))
+          (should-not (find-buffer-visiting orgx-sec-test--outside))
+          ;; Regenerated plan applies the exact diff the reviewer saw
+          (hitl-plan-regenerate plan)
+          (let ((reviewed-body nil)
+                (decisions2 '(accept accept)))
+            (let ((orgx-diff-review-choice-function
+                   (lambda (summary)
+                     (unless reviewed-body
+                       (setq reviewed-body
+                             (plist-get (plist-get (car (plist-get summary :blocks)) :block) :body)))
+                     (pop decisions2))))
+              (hitl-plan-execute plan))
+            (should (string-match-p "\\+tampered" reviewed-body))
+            (should (eq 'done (hitl-plan-step-status (nth 0 (hitl-plan-steps plan)))))
+            (should (equal (orgx-sec-test--read target) "tampered\n"))))))))
+
 (provide 'orgx-security-test)
 ;;; orgx-security-test.el ends here
