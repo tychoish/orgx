@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -97,7 +97,8 @@
+   exists in the system once.
+ 
+ - once dispatched, the work cannot be dispatched again, because it will
+-  never show up in the dispatcher's query. Then:
++  never show up in the dispatcher's query. A dispatched job then ends in
++  one of two ways:
+ 
+   - a dispatched job will mark itself complete, and record its outcome
+     (success, error, etc.) OR

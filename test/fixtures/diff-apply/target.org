@@ -1,0 +1,349 @@
+#+title:      OOB Workload Considerations
+#+date:       [2026-11-20 Fri 11:58]
+#+filetags:   :casap:prompt:
+#+identifier: 20261120T115853
+#+signature:  7b7b2
+
+This document (written entirely by Sam) should serve as framing of workload design considerations.
+
+** Partition Key
+Agents need to collaborate with developers of the workload to figure out how to
+partition the work. Ask:
+
+- **What is the cardinality of the partition-key?** (consideration: number of
+  unique possible values.)
+
+  For instance, the org_id would be a _bad_ partition key because there aren't
+  that many values.
+
+  DisputesUUID would be a better partition key because there are MANY unique
+  values for dispute IDs.
+
+  In practice _most_ string and number values end up being good partition keys
+  (because they're hashed), unless the numbers are enumerated values.
+
+- **What is the distribution of the partition key?** (consideration: frequency
+  of specific partition keys.)
+
+  Just because a value has an arbitrary number of possible values, doesn't mean
+  that the values are going to be evenly distributed among those keys, over
+  time.
+
+  For example, Time values _might_ be fine, particularly if they're pretty
+  granular (and not truncated or rounded) and can be hashed. If they're coarse
+  (rounded to hours/minutes/days) values will tend to fall on one partition
+  disproportionately.
+
+  Similarly, using a dispute UUID (or any UUID) has high cardinality and would
+  make a good partition key. However, for some workloads the dispute doesn't
+  lead to an even distribution, because disputes aren't uniformly sized and
+  there are many operations that work on the level of the _transaction_.
+
+- **What are the isolation properties of the partition key?** (consideration:
+  colocation of work)
+
+  Any specific partition key will always land on a single worker node, which
+  means a concurrency control concern related to the dimension of the workload
+  captured in/by the <partition key> which will always group onto the same
+  worker.
+
+  If you want to serialize operations for a given transaction or dispute, using
+  that as the partition key will make that a local concern of the
+  application (and therefore fully testable in small scale unit tests.)
+
+** Job Deduplication
+Workload authors need to account for potential duplication of work. If the
+"source" of work is an event from another part of the system, then using that ID
+is often the right call to ensure that jobs are defined **once** in the system.
+*** Consider a job that is tied to the =event_uuid=
+If the job_id is =<event_uuid>.job-type= then each event will lead to a
+single job, which will be dispatched once. After creating a job with a
+specific ID, replaying the event would not be able to insert another job
+because of the unique constraint. (good)
+
+Because dispatching happens in the database, and is a one-way state
+transition, if the job fails, the original event can't dispatch a new
+job, so in order to retry a new event must create a new job.
+
+If some operation in the application can manage to successfully commit
+two events, then the resulting job would/could be created twice.
+*** Consider a job that is tied to a date or time
+If the job_id has a time component, the granularity of the time dictates
+how frequently a job can be repeated. With a very coarse granularity,
+=operation_name.2026-11-20=, the job could only be inserted into the
+jobs table once per day, because the unique constraint would reject the
+insertion of a second job with the same ID.
+
+*** Uniqueness
+The consideration in choosing a job_id is a balance of isolation (scope)
+and ability to retry an operation.
+
+**The unique constraint on the job_id field supports the atomicity and
+isolation properties of the system.** The OOB Reactor, and the
+partitioning scheme is a //pattern not an implementation//, and taking
+advantage of the unique constraint is a key piece of this functionality.
+
+** Making Unique Jobs Atomic
+The dispatching layer that wires the jobs table to the reactor provides
+the atomic semantics, because of the protocol:
+
+- dispatcher gets a partitioned list of jobs.
+
+- the partitioning ensures that only one worker (application server
+  instance) has the job at a time.
+
+- execution (of the job) doesn't begin until the dispatcher marks the
+  job in progress (and saves its worker_id to the jobs table.)
+
+- the unique constraint ensures that any specific piece of work only
+  exists in the system once.
+
+- once dispatched, the work cannot be dispatched again, because it will
+  never show up in the dispatcher's query. Then:
+
+  - a dispatched job will mark itself complete, and record its outcome
+    (success, error, etc.) OR
+
+  - a dispatched job that's dropped (e.g. application restart, go
+    routine panic before being marked complete,) remains dispatched but
+    its =dispatched_at= time functions like a timeout (for the
+    go-routine crash), and the mismatched worker_id within the application
+    identifies jobs dispatched to "dead" workers.
+
+There is a small opportunity for a job to be dispatched, do some work,
+and then crash before it can record the outcome of that work. This
+exists in any system, and can be managed by adding more granular state
+transitions/checkpointing to specific job types.
+
+Failure cases/modes are handled as follows:
+- worker crash/restart while holding a dispatched job is addressed by
+  the worker_ids generated at process start reconciliation jobs can
+  clean up.
+
+- concurrency control between workers is addressed by the partitioning,
+  and the fixed-size application pool. When the number of workers
+  changes, periodic jobs cannot start until all of the previous
+  deployment's workers have exited.
+
+- a single job being dispatched more than once is addressed by using
+  database transactions to modify the state of the job before
+  dispatching it to a worker.
+
+- clock-skew greater than the time-granularity in a job-id: if
+  jobs/events are created from multiple application servers with
+  differing clocks a single logical unit of work could be inserted in a
+  jobs table. This is addressed by using the events table to serialize
+  operations and a logical clock (incrementing counter by the
+  application) rather than a time value.
+
+Cases which OOB Reactor cannot protect downstream (application) code
+from:
+
+- random job_ids: a specific job will run only once, but there is no
+  protection against re-submission.
+
+- sufficiently low granularity time-components in a database driven
+  job_id: a time value truncated to the minute for a job that takes more
+  than a minute to modify itself, will run more than once.
+
+- sufficiently coarse granularity time components will never re-submit,
+  even if the dispatcher runs more frequently. If the time component
+  truncates to a day, the dispatcher query can run every minute, and the
+  job will run once a day.
+
+- clock-skew (of any kind) regardless of granularity, for work that uses
+  time stamps where the time that is generated on multiple application
+  servers concurrently outside of the event system or partitioned
+  work. (Can be mitigated somewhat by using postgres' clock at coarse
+  granularity. Better to use the event system and incrementing values.)
+
+In general, don't use time values, and if you do, opt for coarse
+granularity, only compare time values produced by one clock, and
+be very careful about generating work across restart boundaries.
+** Failure Handling
+The schema for the jobs/intents tables has this mechanism where workers claim
+jobs by inserting their runtime/instance UUID (generated on startup.) This makes
+it clear when the operation
+
+It's possible to register a secondary "cleanup" job/worker that looks for work
+that's assigned and claimed in the given worker's partition but where the ID of
+the work is not equal to the current worker's ID: this means this work was in
+progress when an instance "died." Coarse consideration of the "created_at" time
+might also be useful to avoid acting on work that's _too_ stale.
+** Decisions
+I'm going to frame the OOB Reactor jobs, in all of the forms that we've
+talked about here as **indirect execution**, which is posited in
+contrast to **direct execution** (calling a function synchronously.) As
+an application developer you have decisions about how to orchestrate
+your workloads. This section outlines these decisions.
+*** Choice: Indirect vs. Direct
+Use direct execution for normal application tasks: submitting events,
+making changes to the DB, servicing UI requests, etc. Generally direct
+execution is good for:
+- operations that take less than 10 seconds. (approximately, though
+  hopefully 1s or less is more ideal)
+- idempotent operations. (ideally)
+- operations that run inside of a request handler, where the caller is
+  waiting for the response.
+
+These aren't hard and fast rules--there are exceptions--though certainly
+if you always follow them you'll be pretty safe.
+
+Indirect execution is best for:
+- non-idempotent operations where the application has to control and
+  isolate access.
+- operations where the external requester isn't waiting for a
+  response. This includes:
+  - periodic work that doesn't come from a request.
+  - operations that may take longer than a caller would wait (10s(?))
+  - operations that should continue after the response.
+
+Any direct execution operation _could_ be executed indirectly, though
+for internal, fast, idempotent requests the overhead of tracking asynchronous
+execution provides no benefit.
+
+For intermediate cases, such as fast, non-idempotent operations, or long
+running idempotent request relevant code, *must* run in indirect
+mode. UI should (in these cases) find some way to display a pending
+state and use some kind of SSE/PubSub system to listen for updates.
+*** Choice: Dispatch: Ephemeral, Tracked and Event Driven
+Broadly speaking, there are two-and-a-half-ish ways to dispatch a
+job:
+
+- by sending it to the reactor to be run directly. (Ephemeral)
+
+  These jobs run on the same application process they were submitted on,
+  but disconnected from their original context.
+
+- by running periodically on the application server. (Periodic) There
+  are several subtypes:
+
+  - database driven: the periodic task does a (partitioned) query, and
+    the results of that query result in jobs that are dispatched to
+    workers in the oobreactor. Ideally, either as a part of the job _or_
+    as the result of something else happening in the system, the next
+    time the periodic job runs, the job would not be created.
+
+    We can think of status checks for chargeback updates or
+    agentic/automation tasks as having this property. Eventually the
+    chargeback status check will change and the dispute will no longer
+    show up in the query. Most of our automation rules, also have this
+    property: when the automation runs, the object is changed and
+    doesn't show up the next time the automation runs.
+
+  - event driven: events in the system, when they're committed, write to
+    a jobs table, which a periodic worker in the oobreactor uses to
+    dispatch work. A jobs table, then, operates as a special case of the
+    "database driven" job, and the protocol described above (with
+    worker_ids.)
+
+The related stream interceptor/observer facility, is different and
+provides the ability to run code as a result of a high level event being
+written in the system. That execution is embedded in the processing of
+the event itself internally, and runs only when an event is being
+persisted/committed.
+*** Choice: Routine (At-Time) vs Periodic (Interval)
+OOB Reactors helpers provide two basic scheduling mechanisms:
+
+- **interval**, which runs a producer job every n-minutes/n-seconds.
+  This is better for short intervals with the periodicity disconnected
+  from a clock, and where there is no need to coordinate/throttle across
+  multiple application servers. Intervals may (will) be missed around
+  deploys, and if work units take longer than expected.
+
+  Use this for data collectors and reports within the application
+  (e.g. loggers/stats), or reconciliation jobs. Longer times work less
+  well because of the inherent issues after deploys and across
+  application servers.
+
+- **routine**, which runs jobs at various clock-intervals: Every
+  5/10/15/30/60 minutes on times that line up with the clock. This
+  avoids most of the issues around instance restarts, particularly
+  across application servers.
+
+  Use this for work with longer periodicity, or stronger
+
+In both cases, if you need precise intervals and exactly-once execution,
+use the uniqueness constraint on the job ID, with well-formed partition
+keys.
+*** Choice: Shared or Domain Specific Jobs Table
+While the oobreactor will provide a global workload table for Event
+Driven workload, there's no requirement that a workload needs to take
+advantage of the shared resources, and any specific domain could
+implement its own workload handlers.
+
+Use the shared job registry and table because:
+- it exists, and can be used for arbitrary work.
+- it has established monitoring and tracking.
+- you can leverage shared operational controls.
+- less orchestration overhead.
+
+You may choose to use a domain-specific job table/registry if:
+- you need to capture specific output or structures.
+- you want to have specific operational controls or parameters,
+  particular.
+- more orchestration overhead.
+
+The choice of how you track job state is unrelated to how/where the jobs
+will execute. In most cases the shared worker pool can handle the
+execution regardless of how the jobs are stored: spinning out a separate
+worker-pool is possible.
+** Patterns/Axioms
+*** One Execution Path
+Application code should EITHER run with indirect OR direct execution. If
+you have direct execution code that needs to run in async/indirect
+contexts, migrate the entire workload to indirect execution, and rewrite
+the (formerly) direct execution code (and its callers) to either
+render/report pending statuses (ideal), _or_ have the formerly direct
+code poll for the outcome of pending status.
+*** Divide work into atomic units/Isolate critical sections
+Work in any system can always fail or be interrupted (programs crash,
+computers restart,) without being recorded. In many cases it's very
+rare, but it's possible to get _very_ unlucky and drop something.
+
+It's for this reason, that _at least once_ systems are far easier than
+_at most once_ systems. We work to reduce the window of what can go
+wrong, both in terms of time, but in terms of work, but fully generic
+_*exactly* once_ systems (with reasonable performance) are extremely
+difficult for this reason.
+
+Our work to build and support orderly/clean shut down (say), is about
+_minimizing_ the chances and frequency of tasks being
+interrupted. Another way to systematically reduce risk of arbitrary
+aborts/interruptions is to reduce the "amount of work" that happens in
+the critical sections between commit operations, both in terms of size
+(data) and duration. The more sensitive the operation the more
+frequently data should be persisted.
+*** All External Non-Idempotent Should use DB-tracked Indirect Execution
+This tracking is generally useful, but it's simply not possible to
+provide any kind of atomic or execution isolation guarantees with direct
+execution.
+*** Event System Should Drive Indirect Execution
+The event system is serialized: submitting an event either succeeds or
+fails (e.g. is transactionally atomic). While the transactions over the
+jobs table are unique by virtue of its unique constraint, _works_ to
+ensure that any specific unit of work runs at-most once, it cannot
+ensure that a specific logical task only enters the jobs table once
+(except by very carefully constructed job-id strings.)
+
+By contrast, if an event examines the state of the database (as it can
+during a transaction,) and inserts the events based on the state of the
+database (including previous events) then the event can/will fail to
+commit if the job has been created, thereby adding another layer of
+protection.
+
+The layer of indirection, and decoupling of "work definition" from "work
+execution," reduces the
+
+This makes it possible to get a level of isolation semantics in cases
+where it's difficult/impossible to construct a partition key/use a
+single table's unique constraint to provide isolation.
+*** Always Consider and Provide Options for Backfill
+For all asynchronous workloads, there should be some mechanism to handle
+edge cases where in-flight work is interrupted or missed. The main options are
+to store information about job execution and be able to use that to
+power retries, or having extra workers to backfill work that was
+missed.
+
+The system, when used properly, strives for at-most execution, which
+means that, jobs will be _missed_

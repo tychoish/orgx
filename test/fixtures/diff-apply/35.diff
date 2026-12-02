@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -19,8 +19,9 @@
+   DisputesUUID would be a better partition key because there are MANY unique
+   values for dispute IDs.
+ 
+-  In practice _most_ string and number values end up being good partition keys
+-  (because they're hashed), unless the numbers are enumerated values.
++  Hashing evens out the spread of distinct values but not low cardinality
++  or skewed frequency, so compare the number of distinct values to the
++  worker count (roughly 10x is a good floor).
+ 
+ - **What is the distribution of the partition key?** (consideration: frequency
+   of specific partition keys.)

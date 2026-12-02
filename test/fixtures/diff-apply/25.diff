@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -41,7 +41,8 @@
+ - **What are the isolation properties of the partition key?** (consideration:
+   colocation of work)
+ 
+-  Any specific partition key will always land on a single worker, so
++  While the worker count is stable and instance indexes are unique, any
++  specific partition key will land on a single worker, so
+   concurrency control for whatever the key represents (a dispute, say)
+   becomes a local concern of that worker.
+ 

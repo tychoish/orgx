@@ -1,0 +1,13 @@
+--- target.org
++++ target.org
+@@ -76,8 +76,8 @@
+ The consideration in choosing a job_id is a balance of isolation (scope)
+ and ability to retry an operation.
+ 
+-**The unique constraint on the job_id field supports the atomicity and
+-isolation properties of the system.** The OOB Reactor, and the
++**The unique constraint on the job_id field deduplicates jobs that share
++an ID. Isolation comes from the partitioning and the dispatcher's claim.** The OOB Reactor, and the
+ partitioning scheme is a //pattern not an implementation//, and taking
+ advantage of the unique constraint is a key piece of this functionality.
+ 

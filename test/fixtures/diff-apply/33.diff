@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -200,8 +200,9 @@
+ for internal, fast, idempotent requests the overhead of tracking asynchronous
+ execution provides no benefit.
+ 
+-Intermediate cases, meaning fast but non-idempotent operations or
+-long-running but idempotent ones, *must* run in indirect mode. In those
++Intermediate cases, meaning fast but non-idempotent operations with
++external side effects, or long-running but idempotent ones, should run
++in indirect mode. In those
+ cases the UI should display a pending state and listen for updates,
+ using SSE or a PubSub system.
+ *** Choice: Dispatch: Ephemeral or Periodic (Database or Event Driven)

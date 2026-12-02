@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -225,6 +225,9 @@
+     workers in the oobreactor. Ideally, either as a part of the job _or_
+     as the result of something else happening in the system, the next
+     time the periodic job runs, the job would not be created.
++    If a job can outlast the interval, the query matches again and
++    dispatches a second copy, so use a job_id or an in-flight claim for
++    work like that.
+ 
+     We can think of status checks for chargeback updates or
+     agentic/automation tasks as having this property. Eventually the

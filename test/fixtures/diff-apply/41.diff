@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -124,7 +124,8 @@
+ There is a small opportunity for a job to be dispatched, do some work,
+ and then crash before it can record the outcome of that work. This
+ exists in any system, and can be managed by adding more granular state
+-transitions/checkpointing to specific job types.
++transitions/checkpointing to specific job types. For external calls,
++pass the job_id as the idempotency key where the remote API supports one.
+ 
+ Failure cases/modes are handled as follows:
+ - worker crash/restart while holding a dispatched job: every process

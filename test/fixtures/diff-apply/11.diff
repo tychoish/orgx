@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -142,8 +142,9 @@
+   protection against re-submission.
+ 
+ - sufficiently low granularity time-components in a database driven
+-  job_id: a time value truncated to the minute for a job that takes more
+-  than a minute to modify itself, will run more than once.
++  job_id: if the time value is truncated to the minute and the job takes
++  more than a minute to change the state that made it eligible, the next
++  minute's job_id will be new and the job will run again.
+ 
+ - sufficiently coarse granularity time components will never re-submit,
+   even if the dispatcher runs more frequently. If the time component

@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -206,7 +206,7 @@
+ long-running but idempotent ones, *must* run in indirect mode. In those
+ cases the UI should display a pending state and listen for updates,
+ using SSE or a PubSub system.
+-*** Choice: Dispatch: Ephemeral, Tracked and Event Driven
++*** Choice: Dispatch: Ephemeral or Periodic (Database or Event Driven)
+ Broadly speaking, there are two-and-a-half-ish ways to dispatch a
+ job:
+ 

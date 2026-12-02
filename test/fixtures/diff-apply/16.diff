@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -242,7 +242,7 @@
+ written in the system. That execution is embedded in the processing of
+ the event itself internally, and runs only when an event is being
+ persisted/committed.
+-*** Choice: Routine (At-Time) vs Periodic (Interval)
++*** Choice: Routine (Clock-Aligned) vs Interval (Fixed Delay)
+ OOB Reactors helpers provide two basic scheduling mechanisms:
+ 
+ - **interval**, which runs a producer job every n-minutes/n-seconds.

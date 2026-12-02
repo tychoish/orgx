@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -321,9 +321,8 @@
+ execution.
+ *** Event System Should Drive Indirect Execution
+ The event system is serialized: submitting an event either succeeds or
+-fails (e.g. is transactionally atomic). While the transactions over the
+-jobs table are unique by virtue of its unique constraint, _works_ to
+-ensure that any specific unit of work runs at-most once, it cannot
++fails (e.g. is transactionally atomic). The unique constraint on the jobs table
++ensures that any specific job runs at most once, but it cannot
+ ensure that a specific logical task only enters the jobs table once
+ (except by very carefully constructed job-id strings.)
+ 

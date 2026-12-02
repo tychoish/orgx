@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -78,7 +78,8 @@
+ how frequently a job can be repeated. With a very coarse granularity,
+ =operation_name.2026-11-20=, the job could only be inserted into the
+ jobs table once per day, because the unique constraint would reject the
+-insertion of a second job with the same ID.
++insertion of a second job with the same ID. A failed job also can't be
++retried until the next bucket.
+ 
+ *** Uniqueness
+ The consideration in choosing a job_id is a balance of isolation (scope)

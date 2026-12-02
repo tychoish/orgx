@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -172,7 +172,7 @@
+ It's possible to register a secondary "cleanup" job/worker that looks for work
+ that's assigned and claimed in the given worker's partition but where the ID of
+ the work is not equal to the current worker's ID: this means this work was in
+-progress when an instance "died." Coarse consideration of the "created_at" time
++progress when an instance "died." Coarse consideration of the "started_at" time
+ might also be useful to avoid acting on work that's _too_ stale.
+ ** Decisions
+ I'm going to frame the OOB Reactor jobs, in all of the forms that we've

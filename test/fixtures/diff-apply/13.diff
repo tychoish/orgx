@@ -1,0 +1,17 @@
+--- target.org
++++ target.org
+@@ -202,10 +202,10 @@
+ for internal, fast, idempotent requests the overhead of tracking asynchronous
+ execution provides no benefit.
+ 
+-For intermediate cases, such as fast, non-idempotent operations, or long
+-running idempotent request relevant code, *must* run in indirect
+-mode. UI should (in these cases) find some way to display a pending
+-state and use some kind of SSE/PubSub system to listen for updates.
++Intermediate cases, meaning fast but non-idempotent operations or
++long-running but idempotent ones, *must* run in indirect mode. In those
++cases the UI should display a pending state and listen for updates,
++using SSE or a PubSub system.
+ *** Choice: Dispatch: Ephemeral, Tracked and Event Driven
+ Broadly speaking, there are two-and-a-half-ish ways to dispatch a
+ job:

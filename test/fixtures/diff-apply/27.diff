@@ -1,0 +1,18 @@
+--- target.org
++++ target.org
+@@ -107,10 +107,11 @@
+     (success, error, etc.) OR
+ 
+   - a dispatched job that's dropped (e.g. application restart, go
+-    routine panic before being marked complete,) remains dispatched but
+-    its =dispatched_at= time functions like a timeout (for the
+-    go-routine crash), and the mismatched worker_id within the application
+-    identifies jobs dispatched to "dead" workers.
++    routine panic before being marked complete,) remains dispatched. A mismatched
++    worker_id identifies jobs dispatched to "dead" workers, but a
++    go-routine panic leaves the live process's worker_id in place, so a
++    recovery worker has to catch that case by comparing =started_at=
++    against the database clock.
+ 
+ There is a small opportunity for a job to be dispatched, do some work,
+ and then crash before it can record the outcome of that work. This

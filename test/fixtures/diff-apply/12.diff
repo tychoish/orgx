@@ -1,0 +1,19 @@
+--- target.org
++++ target.org
+@@ -151,11 +151,11 @@
+   truncates to a day, the dispatcher query can run every minute, and the
+   job will run once a day.
+ 
+-- clock-skew (of any kind) regardless of granularity, for work that uses
+-  time stamps where the time that is generated on multiple application
+-  servers concurrently outside of the event system or partitioned
+-  work. (Can be mitigated somewhat by using postgres' clock at coarse
+-  granularity. Better to use the event system and incrementing values.)
++- clock-skew of any kind, regardless of granularity, when multiple
++  application servers generate timestamps concurrently outside of the
++  event system or partitioned work. Using postgres' clock at coarse
++  granularity mitigates this somewhat, but the event system with
++  incrementing values is better.
+ 
+ In general, don't use time values, and if you do, opt for coarse
+ granularity, only compare time values produced by one clock, and

@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -302,8 +302,9 @@
+ computers restart,) without being recorded. In many cases it's very
+ rare, but it's possible to get _very_ unlucky and drop something.
+ 
+-It's for this reason, that _at least once_ systems are far easier than
+-_at most once_ systems. We work to shrink the window of what can go
++It's for this reason that _at most once_ is the easy guarantee (never
++retry) but loses work, and that _at least once_ requires backfill and
++idempotent consumers. We work to shrink the window of what can go
+ wrong, in both time and amount of work, because fully generic
+ _*exactly* once_ systems (with reasonable performance) are extremely
+ difficult.

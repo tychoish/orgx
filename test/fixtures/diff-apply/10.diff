@@ -1,0 +1,17 @@
+--- target.org
++++ target.org
+@@ -130,10 +130,10 @@
+ 
+ - clock-skew greater than the time-granularity in a job-id: if
+   jobs/events are created from multiple application servers with
+-  differing clocks a single logical unit of work could be inserted in a
+-  jobs table. This is addressed by using the events table to serialize
+-  operations and a logical clock (incrementing counter by the
+-  application) rather than a time value.
++  differing clocks a single logical unit of work could be inserted into the
++  jobs table more than once. This is addressed by using the events table to
++  serialize operations, with a logical clock (a counter the application
++  increments) in place of a time value.
+ 
+ Cases which OOB Reactor cannot protect downstream (application) code
+ from:

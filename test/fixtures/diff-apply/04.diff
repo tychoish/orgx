@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -334,7 +334,8 @@
+ protection.
+ 
+ The layer of indirection, and decoupling of "work definition" from "work
+-execution," reduces the
++execution," reduces the coupling between deciding that work is needed (inside the
++event transaction) and running that work (in the reactor).
+ 
+ This makes it possible to get a level of isolation semantics in cases
+ where it's difficult/impossible to construct a partition key/use a

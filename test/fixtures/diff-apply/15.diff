@@ -1,0 +1,13 @@
+--- target.org
++++ target.org
+@@ -207,8 +207,8 @@
+ cases the UI should display a pending state and listen for updates,
+ using SSE or a PubSub system.
+ *** Choice: Dispatch: Ephemeral or Periodic (Database or Event Driven)
+-Broadly speaking, there are two-and-a-half-ish ways to dispatch a
+-job:
++Broadly speaking, there are two ways to dispatch a job, and the
++second has two subtypes:
+ 
+ - by sending it to the reactor to be run directly. (Ephemeral)
+ 

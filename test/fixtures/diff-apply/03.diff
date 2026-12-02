@@ -1,0 +1,15 @@
+--- target.org
++++ target.org
+@@ -281,9 +281,9 @@
+ 
+ You may choose to use a domain-specific job table/registry if:
+ - you need to capture specific output or structures.
+-- you want to have specific operational controls or parameters,
+-  particular.
+-- more orchestration overhead.
++- you want operational controls or parameters that are specific to the
++  domain.
++- you're willing to take on more orchestration overhead in exchange.
+ 
+ The choice of how you track job state is unrelated to how/where the jobs
+ will execute. In most cases the shared worker pool can handle the

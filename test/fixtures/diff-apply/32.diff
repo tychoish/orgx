@@ -1,0 +1,16 @@
+--- target.org
++++ target.org
+@@ -124,9 +124,10 @@
+   mismatch to clean up jobs held by workers that no longer exist.
+ 
+ - concurrency control between workers is addressed by the partitioning,
+-  and the fixed-size application pool. When the number of workers
+-  changes, periodic jobs cannot start until all of the previous
+-  deployment's workers have exited.
++  and the fixed-size application pool. Changing the number of workers
++  requires a coordinated restart, and the current deployment tooling
++  pauses periodic work until the previous deployment's workers have
++  exited (see Workload Partitioning).
+ 
+ - a single job being dispatched more than once is addressed by using
+   database transactions to modify the state of the job before

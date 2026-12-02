@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -261,7 +261,8 @@
+   avoids most of the issues around instance restarts, particularly
+   across application servers.
+ 
+-  Use this for work with longer periodicity, or stronger
++  Use this for work with longer periodicity, or work that needs to line
++  up with the wall clock (daily reports, for instance).
+ 
+ In both cases, if you need precise intervals and exactly-once execution,
+ use the uniqueness constraint on the job ID, with well-formed partition

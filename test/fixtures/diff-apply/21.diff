@@ -1,0 +1,10 @@
+--- target.org
++++ target.org
+@@ -348,5 +348,5 @@
+ missed.
+ 
+ The system, when used properly, strives for at-most-once execution, which
+-means that jobs will sometimes be _missed_, and backfill is how we recover
+-them.
++means that jobs will sometimes be _missed_, while the recovery and backfill workers add at-least-once behavior
++for the work they re-run.

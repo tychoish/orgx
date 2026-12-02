@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -163,7 +163,7 @@
+ ** Failure Handling
+ The schema for the jobs/intents tables has this mechanism where workers claim
+ jobs by inserting their runtime/instance UUID (generated on startup.) This makes
+-it clear when the operation
++it clear when an operation was in progress on a worker that has since died.
+ 
+ It's possible to register a secondary "cleanup" job/worker that looks for work
+ that's assigned and claimed in the given worker's partition but where the ID of

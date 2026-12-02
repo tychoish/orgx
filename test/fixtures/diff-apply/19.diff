@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -327,7 +327,7 @@
+ (except by very carefully constructed job-id strings.)
+ 
+ By contrast, if an event examines the state of the database (as it can
+-during a transaction,) and inserts the events based on the state of the
++during a transaction,) and inserts the job based on the state of the
+ database (including previous events) then the event can/will fail to
+ commit if the job has been created, thereby adding another layer of
+ protection.

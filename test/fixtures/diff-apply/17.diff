@@ -1,0 +1,16 @@
+--- target.org
++++ target.org
+@@ -303,10 +303,10 @@
+ rare, but it's possible to get _very_ unlucky and drop something.
+ 
+ It's for this reason, that _at least once_ systems are far easier than
+-_at most once_ systems. We work to reduce the window of what can go
+-wrong, both in terms of time, but in terms of work, but fully generic
++_at most once_ systems. We work to shrink the window of what can go
++wrong, in both time and amount of work, because fully generic
+ _*exactly* once_ systems (with reasonable performance) are extremely
+-difficult for this reason.
++difficult.
+ 
+ Our work to build and support orderly/clean shut down (say), is about
+ _minimizing_ the chances and frequency of tasks being

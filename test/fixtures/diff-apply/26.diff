@@ -1,0 +1,13 @@
+--- target.org
++++ target.org
+@@ -89,7 +89,9 @@
+ - dispatcher gets a partitioned list of jobs.
+ 
+ - the partitioning ensures that only one worker (application server
+-  instance) has the job at a time.
++  instance) has the job at a time, as long as the worker count is stable and
++  instance indexes are unique (Workload Partitioning covers the overlap
++  during deploys). The claim itself has to be an atomic conditional update.
+ 
+ - execution (of the job) doesn't begin until the dispatcher marks the
+   job in progress (and saves its worker_id to the jobs table.)

@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -93,7 +93,7 @@
+ - execution (of the job) doesn't begin until the dispatcher marks the
+   job in progress (and saves its worker_id to the jobs table.)
+ 
+-- the unique constraint ensures that any specific piece of work only
++- the unique constraint ensures that any job with a given job_id only
+   exists in the system once.
+ 
+ - once dispatched, the work cannot be dispatched again, because it will

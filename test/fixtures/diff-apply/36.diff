@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -29,8 +29,9 @@
+   A key can have a huge number of possible values and still be used
+   unevenly: some values will attract far more work than others, over time.
+ 
+-  For example, Time values _might_ be fine, particularly if they're pretty
+-  granular (and not truncated or rounded) and can be hashed. If they're coarse
++  Time values are typically a poor key, though they _might_ be fine if
++  they're pretty granular (and not truncated or rounded), can be hashed,
++  and every application server derives the identical value. If they're coarse
+   (rounded to hours/minutes/days) values will tend to fall on one partition
+   disproportionately.
+ 

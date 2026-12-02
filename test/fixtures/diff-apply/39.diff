@@ -1,0 +1,13 @@
+--- target.org
++++ target.org
+@@ -57,7 +57,9 @@
+ ** Job Deduplication
+ Workload authors need to account for potential duplication of work. If the
+ "source" of work is an event from another part of the system, then using that ID
+-is often the right call to ensure that jobs are defined **once** in the system.
++is often the right call to ensure that jobs are defined **once** in the system. The job_id (dedup identity)
++and the partition key (placement) are independent: an event-derived
++job_id should still carry a dispute-level partition key.
+ *** Consider a job that is tied to the =event_uuid=
+ If the job_id is =<event_uuid>.job-type= then each event will lead to a
+ single job, which will be dispatched once. After creating a job with a

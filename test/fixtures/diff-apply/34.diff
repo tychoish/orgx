@@ -1,0 +1,12 @@
+--- target.org
++++ target.org
+@@ -58,7 +58,8 @@
+ If the job_id is =<event_uuid>.job-type= then each event will lead to a
+ single job, which will be dispatched once. After creating a job with a
+ specific ID, replaying the event would not be able to insert another job
+-because of the unique constraint. (good)
++because of the unique constraint. (good) The insert must use =ON CONFLICT
++DO NOTHING= for the replay to be a no-op rather than an error.
+ 
+ Because dispatching happens in the database, and is a one-way state
+ transition, if the job fails, the original event can't dispatch a new

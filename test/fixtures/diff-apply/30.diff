@@ -1,0 +1,13 @@
+--- target.org
++++ target.org
+@@ -333,8 +333,8 @@
+ 
+ By contrast, if an event examines the state of the database (as it can
+ during a transaction,) and inserts the job based on the state of the
+-database (including previous events) then the event can/will fail to
+-commit if the job has been created, thereby adding another layer of
++database (including previous events) then the event is rejected or skipped, and no job is inserted, if the
++job has been created, thereby adding another layer of
+ protection.
+ 
+ The layer of indirection, and decoupling of "work definition" from "work

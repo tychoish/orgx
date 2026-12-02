@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -25,9 +25,8 @@
+ - **What is the distribution of the partition key?** (consideration: frequency
+   of specific partition keys.)
+ 
+-  Just because a value has an arbitrary number of possible values, doesn't mean
+-  that the values are going to be evenly distributed among those keys, over
+-  time.
++  A key can have a huge number of possible values and still be used
++  unevenly: some values will attract far more work than others, over time.
+ 
+   For example, Time values _might_ be fine, particularly if they're pretty
+   granular (and not truncated or rounded) and can be hashed. If they're coarse

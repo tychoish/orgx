@@ -1,0 +1,16 @@
+--- target.org
++++ target.org
+@@ -41,10 +41,9 @@
+ - **What are the isolation properties of the partition key?** (consideration:
+   colocation of work)
+ 
+-  Any specific partition key will always land on a single worker node, which
+-  means a concurrency control concern related to the dimension of the workload
+-  captured in/by the <partition key> which will always group onto the same
+-  worker.
++  Any specific partition key will always land on a single worker, so
++  concurrency control for whatever the key represents (a dispute, say)
++  becomes a local concern of that worker.
+ 
+   If you want to serialize operations for a given transaction or dispute, using
+   that as the partition key will make that a local concern of the

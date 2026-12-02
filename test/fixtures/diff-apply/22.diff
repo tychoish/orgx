@@ -1,0 +1,14 @@
+--- target.org
++++ target.org
+@@ -264,9 +264,8 @@
+   Use this for work with longer periodicity, or work that needs to line
+   up with the wall clock (daily reports, for instance).
+ 
+-In both cases, if you need precise intervals and exactly-once execution,
+-use the uniqueness constraint on the job ID, with well-formed partition
+-keys.
++In both cases, a stable job ID with a well-formed partition key means the job is
++inserted at most once per interval.
+ *** Choice: Shared or Domain Specific Jobs Table
+ While the oobreactor will provide a global workload table for Event
+ Driven workload, there's no requirement that a workload needs to take

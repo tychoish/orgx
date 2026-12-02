@@ -1,0 +1,11 @@
+--- target.org
++++ target.org
+@@ -347,5 +347,6 @@
+ power retries, or having extra workers to backfill work that was
+ missed.
+ 
+-The system, when used properly, strives for at-most execution, which
+-means that, jobs will be _missed_
++The system, when used properly, strives for at-most-once execution, which
++means that jobs will sometimes be _missed_, and backfill is how we recover
++them.

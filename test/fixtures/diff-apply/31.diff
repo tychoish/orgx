@@ -1,0 +1,16 @@
+--- target.org
++++ target.org
+@@ -131,13 +131,6 @@
+ - a single job being dispatched more than once is addressed by using
+   database transactions to modify the state of the job before
+   dispatching it to a worker.
+-
+-- clock-skew greater than the time-granularity in a job-id: if
+-  jobs/events are created from multiple application servers with
+-  differing clocks a single logical unit of work could be inserted into the
+-  jobs table more than once. This is addressed by using the events table to
+-  serialize operations, with a logical clock (a counter the application
+-  increments) in place of a time value.
+ 
+ Cases which OOB Reactor cannot protect downstream (application) code
+ from:
