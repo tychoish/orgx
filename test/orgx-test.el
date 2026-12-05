@@ -1231,8 +1231,6 @@ and switches to the one selected via `annotated-completing-read'."
       (when (file-exists-p file)
         (delete-file file)))))
 
-;;; orgx-test.el ends here
-
 (ert-deftest orgx-insert-question-has-no-empty-response-test ()
   "A new question has no vestigial empty Response child."
   (with-temp-buffer
@@ -1244,3 +1242,24 @@ and switches to the one selected via `annotated-completing-read'."
         (orgx-insert-question "Which?" "Evidence." t)))
     (should-not (string-match-p "^\\*+ Response" (buffer-string)))
     (should (string-match-p "^\\*+ Context" (buffer-string)))))
+
+(ert-deftest orgx-insert-question-configured-keyword-and-sibling-test ()
+  "Question insertion sets TODO keyword via Org and preserves siblings."
+  (with-temp-buffer
+    (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "|" "DONE" "ANSWERED(a@)"))))
+      (org-mode)
+      (insert "* Plan\n* Next\n")
+      (goto-char (point-min))
+      (cl-letf (((symbol-function 'org-id-get-create) #'ignore))
+        (let ((marker (orgx-insert-question "Which?" "Evidence." t)))
+          (unwind-protect
+              (progn
+                (goto-char marker)
+                (should (equal "QUESTION" (org-get-todo-state)))
+                (should (equal "Which?" (org-get-heading t t t t)))
+                (should (member "question" (org-get-tags nil t))))
+            (set-marker marker nil))))
+      (should (string-match-p "^\\*\\*\\* Context\nEvidence\\.\n\\* Next\n\\'"
+                              (buffer-string))))))
+
+;;; orgx-test.el ends here

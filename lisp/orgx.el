@@ -489,14 +489,23 @@ Return a marker at the new question."
   (if as-child
       (let ((org-insert-heading-respect-content t)) (org-insert-subheading nil))
     (org-insert-heading-respect-content))
-  (insert (concat "QUESTION " question))
+  (if (member "QUESTION" org-todo-keywords-1)
+      (progn
+        (org-edit-headline question)
+        (org-todo "QUESTION"))
+    (org-edit-headline (concat "QUESTION " question)))
   (org-toggle-tag "question" 'on)
   (org-id-get-create)
-  (let ((marker (point-marker))
-        (stars (make-string (1+ (org-current-level)) ?*)))
+  (let ((marker (point-marker)))
     (unless (or (null context) (string-empty-p context))
-      (org-end-of-subtree)
-      (insert (concat "\n" stars " Context\n" context)))
+      (save-excursion
+        (let ((org-insert-heading-respect-content t))
+          (org-insert-subheading nil))
+        (org-edit-headline "Context")
+        (org-end-of-meta-data t)
+        (unless (bolp) (insert "\n"))
+        (insert context)
+        (unless (bolp) (insert "\n"))))
     marker))
 
 (defun orgx-enforce-question-answered ()
