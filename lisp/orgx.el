@@ -349,10 +349,10 @@ Otherwise call ORIG-FUN with EVENT."
               (begin (org-element-property :begin element))
               (end (org-element-property :end element))
               ((= begin (line-beginning-position)))
-              ((= end (line-end-position)))
-              (time (org-time-string-to-time (buffer-substring-no-properties begin end))))
-    (delete-region begin end)
-    (insert (format-time-string "<%Y-%m-%d %a>" time))))
+              ((= end (line-end-position))))
+    (save-excursion
+      (goto-char begin)
+      (org-timestamp-change 0 'day))))
 
 (defun orgx-skip-child-of-project-tag ()
   "Skip children of headings tagged with any element of `orgx-project-tags'.
