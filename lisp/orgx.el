@@ -1378,31 +1378,28 @@ Point must be on a heading; point is preserved."
 (defun orgx--entry-find-child (title)
   "Return the position of a direct child heading of the entry at point named TITLE."
   (save-excursion
-    (let ((level (org-current-level))
-          (end (save-excursion (org-end-of-subtree t t)))
-          found)
-      (while (and (outline-next-heading)
-                  (< (point) end))
-        (when (and (= (org-current-level) (1+ level))
-                   (equal (org-get-heading t t t t) title))
-          (when found
-            (signal 'orgx-entry-error
-                    (list (format "Duplicate child headings named %s" title)
-                          "duplicate-target")))
-          (setq found (line-beginning-position))))
+    (org-back-to-heading t)
+    (let (found)
+      (when (org-goto-first-child)
+        (cl-loop do (when (equal (org-get-heading t t t t) title)
+                      (when found
+                        (signal 'orgx-entry-error
+                                (list (format "Duplicate child headings named %s" title)
+                                      "duplicate-target")))
+                      (setq found (line-beginning-position)))
+                 while (org-get-next-sibling)))
       found)))
 
 (defun orgx--entry-ensure-child (title)
   "Return the position of the child heading TITLE of the entry at point.
 Create it, one level deeper, at the end of the subtree when missing."
   (or (orgx--entry-find-child title)
-      (let ((level (org-current-level)))
-        (save-excursion
-          (org-end-of-subtree t t)
-          (unless (bolp) (insert "\n"))
-          (let ((start (point)))
-            (insert (make-string (1+ level) ?*) " " title "\n")
-            start)))))
+      (save-excursion
+        (org-back-to-heading t)
+        (org-insert-heading-respect-content t)
+        (org-demote)
+        (org-edit-headline title)
+        (line-beginning-position))))
 
 (defun orgx--entry-append-text (text &optional pos blank-line)
   "Insert TEXT at the end of the direct body of entry at POS.
@@ -1582,13 +1579,9 @@ The plist contains:
   :body       Entry body text between drawers and first child heading
   :children   List of `orgx-entry-get' plists for direct child headings."
   (orgx--with-entry pos
-    (let* ((level (org-current-level))
-           (end (save-excursion (org-end-of-subtree t t)))
-           (heading (org-get-heading t t t t))
+    (let* ((heading (org-get-heading t t t t))
            (todo (org-get-todo-state))
-           (body-end (save-excursion
-                       (end-of-line)
-                       (if (outline-next-heading) (point) (point-max))))
+           (body-end (orgx--entry-body-end))
            (props (save-restriction
                     (narrow-to-region (point) body-end)
                     (org-element-map (org-element-parse-buffer) 'node-property
@@ -1601,9 +1594,9 @@ The plist contains:
                      (string-trim (buffer-substring-no-properties b-start body-end)))))
            (children nil))
       (save-excursion
-        (while (and (outline-next-heading) (< (point) end))
-          (when (= (org-current-level) (1+ level))
-            (push (orgx-entry-get (point)) children))))
+        (when (org-goto-first-child)
+          (cl-loop do (push (orgx-entry-get (point)) children)
+                   while (org-get-next-sibling))))
       (list :heading heading
             :todo todo
             :properties props

@@ -1262,4 +1262,17 @@ and switches to the one selected via `annotated-completing-read'."
       (should (string-match-p "^\\*\\*\\* Context\nEvidence\\.\n\\* Next\n\\'"
                               (buffer-string))))))
 
+(ert-deftest orgx-entry-ensure-child-odd-levels-test ()
+  "Ensuring a child respects `org-odd-levels-only' and reuses existing child."
+  (with-temp-buffer
+    (let ((org-odd-levels-only t))
+      (org-mode)
+      (insert "* Parent\n:PROPERTIES:\n:ID: p1\n:END:\n")
+      (goto-char (point-min))
+      (let ((pos1 (orgx--entry-ensure-child "Notes"))
+            (pos2 (orgx--entry-ensure-child "Notes")))
+        (should (= pos1 pos2))
+        (should (equal (buffer-string)
+                       "* Parent\n:PROPERTIES:\n:ID: p1\n:END:\n*** Notes\n"))))))
+
 ;;; orgx-test.el ends here
