@@ -522,7 +522,7 @@ KEYS are the required string arguments.  FILE must be allowed (see
        (if (plist-member args :preview) (eq t (plist-get args :preview)) t)))))
 
 (mcpkit-register-tool 'org_question_create 'orgx
-  :description "Create a native QUESTION child with Context and Response; question_id is its retry-safe CUSTOM_ID. Parent must be uniquely identified."
+  :description "Create a native QUESTION child (tagged question) with an optional Context; Response is created when the question is resolved; question_id is its retry-safe CUSTOM_ID. Parent must be uniquely identified."
   :input-schema `(:type "object"
                   :properties (,@orgx-mcp--match-schema
                                :question_id (:type "string")

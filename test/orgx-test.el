@@ -1232,3 +1232,15 @@ and switches to the one selected via `annotated-completing-read'."
         (delete-file file)))))
 
 ;;; orgx-test.el ends here
+
+(ert-deftest orgx-insert-question-has-no-empty-response-test ()
+  "A new question has no vestigial empty Response child."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Plan\n")
+    (goto-char (point-min))
+    (let ((org-id-track-globally nil))
+      (cl-letf (((symbol-function 'org-id-get-create) #'ignore))
+        (orgx-insert-question "Which?" "Evidence." t)))
+    (should-not (string-match-p "^\\*+ Response" (buffer-string)))
+    (should (string-match-p "^\\*+ Context" (buffer-string)))))

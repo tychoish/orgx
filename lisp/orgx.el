@@ -497,8 +497,6 @@ Return a marker at the new question."
     (unless (or (null context) (string-empty-p context))
       (org-end-of-subtree)
       (insert (concat "\n" stars " Context\n" context)))
-    (org-end-of-subtree)
-    (insert (concat "\n" stars " Response\n"))
     marker))
 
 (defun orgx-enforce-question-answered ()
@@ -940,7 +938,9 @@ KEYWORDS defaults to `orgx-todo-keywords' and uses `org-todo-keywords'
 syntax.  Logging markers are not selection keys.  Keywords without
 explicit keys are allowed; automatically assigned keys are not checked.
 Keywords may recur across sequences, including with the same explicit key.
-Return t on success, or signal `user-error' describing a collision."
+A logging marker Org cannot parse, such as \"a@!\", is an error: Org
+drops the keyword's logging without warning.
+Return t on success, or signal `user-error' describing the problem."
   (interactive)
   (let (names keys)
     (save-match-data
@@ -951,9 +951,10 @@ Return t on success, or signal `user-error' describing a collision."
             (unless (equal keyword "|")
               (unless (and (stringp keyword)
                            (string-match
-                            "^\\(.*?\\)\\(?:(\\([^!@/]\\)?.*?)\\)?$"
+                            (concat "\\`\\([^()]+\\)"
+                                    "\\(?:(\\([^!@/()]\\)?[!@]?\\(?:/[!@]\\)?)\\)?\\'")
                             keyword))
-                (user-error "Invalid TODO keyword: %S" keyword))
+                (user-error "Invalid TODO keyword or logging marker: %S" keyword))
               (let ((name (match-string 1 keyword))
                     (key (match-string 2 keyword)))
                 (when-let* ((previous (and key (assoc key keys))))

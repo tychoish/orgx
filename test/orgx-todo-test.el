@@ -111,3 +111,31 @@
 
 (provide 'orgx-todo-test)
 ;;; orgx-todo-test.el ends here
+
+(ert-deftest orgx-todo-default-logging-test ()
+  "Org logs a note for ANSWERED and INCOMPLETE under the default keywords."
+  (let ((org-todo-keywords orgx-todo-keywords)
+        (org-mode-hook nil))
+    (with-temp-buffer
+      (org-mode)
+      (seq-do
+       (lambda (state)
+         (should (eq 'note (cadr (assoc state org-todo-log-states)))))
+       '("ANSWERED" "INCOMPLETE")))))
+
+(ert-deftest orgx-todo-invalid-logging-marker-test ()
+  "A logging marker Org cannot parse is rejected, not silently ignored."
+  (seq-do
+   (lambda (keyword)
+     (should-error
+      (orgx-validate-todo-keywords
+       `((sequence "QUESTION(q)" "|" ,keyword)))
+      :type 'user-error))
+   '("ANSWERED(a@!)" "ANSWERED(a!@)" "ANSWERED(a@@)" "ANSWERED(a@/)"
+     "ANSWERED(a@!/!)")))
+
+(ert-deftest orgx-todo-valid-logging-markers-test ()
+  "Every marker form Org documents is accepted."
+  (should
+   (orgx-validate-todo-keywords
+    '((sequence "TODO(t!)" "|" "A(a@)" "B(b/!)" "C(c@/!)" "D(d!/@)" "E(@)" "F")))))
