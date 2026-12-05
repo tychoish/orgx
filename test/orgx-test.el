@@ -1275,4 +1275,31 @@ and switches to the one selected via `annotated-completing-read'."
         (should (equal (buffer-string)
                        "* Parent\n:PROPERTIES:\n:ID: p1\n:END:\n*** Notes\n"))))))
 
+(ert-deftest orgx-entry-append-text-ast-placement-test ()
+  "Appending text respects drawers, trailing blank lines, and BLANK-LINE."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* H\n:PROPERTIES:\n:ID: 1\n:END:\nBody.\n\n** Child\n")
+    (goto-char (point-min))
+    (orgx--entry-append-text "Extra.\n" nil t)
+    (should (equal (buffer-string)
+                   "* H\n:PROPERTIES:\n:ID: 1\n:END:\nBody.\n\nExtra.\n\n** Child\n")))
+  (with-temp-buffer
+    (org-mode)
+    (insert "* H\n\n** Child\n")
+    (goto-char (point-min))
+    (orgx--entry-append-text "Extra.\n" nil t)
+    (should (equal (buffer-string) "* H\n\nExtra.\n** Child\n"))))
+
+(ert-deftest orgx-entry-append-note-crlf-test ()
+  "Appending a note normalizes CRLF and indents continuation lines."
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Entry\n:PROPERTIES:\n:ID: e1\n:END:\n")
+    (goto-char (point-min))
+    (orgx-entry-append-note "first\r\nsecond\n")
+    (should (string-match-p
+             "\\* Entry\n:PROPERTIES:\n:ID: e1\n:END:\n- \\[[^]]+\\] first\n  second\n\\'"
+             (buffer-string)))))
+
 ;;; orgx-test.el ends here

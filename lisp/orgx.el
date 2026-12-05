@@ -47,6 +47,8 @@
 (declare-function org-in-regexp "org")
 (declare-function org-element--property "org-element-ast")
 (declare-function org-element-type "org-element-ast")
+(declare-function org-element-create "org-element-ast")
+(declare-function org-element-put-property "org-element-ast")
 (declare-function org-table--shrink-columns "org-table")
 (declare-function org-table-shrink "org-table")
 (declare-function org-table-expand "org-table")
@@ -1407,16 +1409,26 @@ Places TEXT after existing drawers and body text, before trailing blank
 lines and child headings.  When BLANK-LINE is non-nil, ensure a blank
 line precedes TEXT."
   (orgx--with-entry pos
-    (let ((head (point))
-          (end (orgx--entry-body-end)))
-      (goto-char end)
-      (when (and (eobp) (not (bolp))) (insert "\n"))
-      ;; Sit after existing body text but before trailing blank lines.
-      (skip-chars-backward " \t\n" head)
-      (end-of-line)
-      (if (eobp) (insert "\n") (forward-char 1))
-      (when (and blank-line (not (looking-at-p "^$")))
-        (insert "\n"))
+    (let* ((body-end (orgx--entry-body-end))
+           (ast (save-restriction
+                  (narrow-to-region (point) body-end)
+                  (org-element-parse-buffer)))
+           (headline (org-element-map ast 'headline #'identity nil t))
+           (section (org-element-map ast 'section #'identity nil t))
+           (last-el (car (last (org-element-contents section))))
+           (blanks (or (if last-el
+                           (org-element-property :post-blank last-el)
+                         (org-element-property :post-blank headline))
+                       0)))
+      (goto-char (or (and last-el (org-element-property :end last-el))
+                     body-end))
+      (when (> blanks 0)
+        (forward-line (- blanks)))
+      (unless (bolp) (insert "\n"))
+      (when blank-line
+        (if (and (not last-el) (> blanks 0))
+            (forward-line 1)
+          (insert "\n")))
       (insert text))))
 
 (defun orgx-entry-append-note (note &optional pos target-section)
@@ -1426,14 +1438,21 @@ its first child.  With TARGET-SECTION, the note goes in the child heading
 of that title instead, which is created when missing."
   (unless (and (stringp note) (not (string-empty-p (string-trim note))))
     (error "Note is empty"))
-  (orgx--with-entry pos
-    (when target-section
-      (goto-char (orgx--entry-ensure-child target-section)))
-    (orgx--entry-append-text
-     (concat "- " (format-time-string "[%Y-%m-%d %a %H:%M]") " "
-             (replace-regexp-in-string "\r\n\\|\r\\|\n" "\n  "
-                                       (string-trim-right note) t t)
-             "\n"))))
+  (let* ((clean (string-trim-right
+                 (string-replace "\r" "\n" (string-replace "\r\n" "\n" note))))
+         (timestamp (org-element-put-property
+                     (org-timestamp-from-time (current-time) t t)
+                     :post-blank 1))
+         (item (org-element-create
+                'item '(:bullet "- " :pre-blank 0)
+                (org-element-create 'paragraph nil timestamp clean)))
+         (list-el (org-element-create 'plain-list '(:type unordered) item))
+         (formatted (substring-no-properties
+                     (org-element-interpret-data list-el))))
+    (orgx--with-entry pos
+      (when target-section
+        (goto-char (orgx--entry-ensure-child target-section)))
+      (orgx--entry-append-text formatted))))
 
 (defun orgx--rewrite-file (file mode-fn fn &optional dry-run)
   "Run FN in a temp buffer loaded with FILE after calling MODE-FN.
