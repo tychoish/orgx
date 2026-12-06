@@ -937,10 +937,13 @@ Activates `orgx-command-map' under \\`C-c o'."
 
 (defvar orgx-todo-keywords
   '((sequence "TODO(t)" "INPROGRESS(n!)" "BLOCKED(b!)" "HOLD(h!)" "|"
-              "DONE(d!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "CANCELED(x!)")
+              "DONE(d!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "MOVED(o@)" "DELEGATED(e@)" "CANCELED(x!)")
     (sequence "QUESTION(q)" "CONSIDER(c)" "MUST(m)" "|"
-              "ANSWERED(a@)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "REJECTED(r!)" "DISMISSED(p!)"))
-  "Default todo keywords for orgx GTD workflow.")
+              "ANSWERED(a@)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "MOVED(o@)" "DELEGATED(e@)" "REJECTED(r!)" "DISMISSED(p!)"))
+  "Default todo keywords for orgx GTD workflow.
+MOVED ends a heading whose work now lives elsewhere, such as a ticket.
+DELEGATED ends one that someone else now owns.  Both prompt for a note,
+which Org logs with a timestamp, so say where it went.")
 
 ;;;###autoload
 (defun orgx-validate-todo-keywords (&optional keywords)
@@ -997,6 +1000,8 @@ Return t on success, or signal `user-error' describing the problem."
       ("DONE" . (:foreground ,dim))
       ("INCOMPLETE" . (:foreground ,dim))
       ("SKIPPED" . (:foreground ,dim))
+      ("MOVED" . (:foreground ,dim))
+      ("DELEGATED" . (:foreground ,dim))
       ("CANCELED" . (:foreground ,dim))
       ("QUESTION" . (:foreground ,cyan :weight bold))
       ("CONSIDER" . (:foreground ,yellow :weight bold))

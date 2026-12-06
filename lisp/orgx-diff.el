@@ -1339,7 +1339,7 @@ Returns a list of block plists in document order."
   (and todo
        (member todo (append org-done-keywords
                             '("DONE" "CANCELED" "SKIPPED" "ANSWERED"
-                              "INCOMPLETE" "REJECTED" "DISMISSED")))))
+                              "INCOMPLETE" "MOVED" "DELEGATED" "REJECTED" "DISMISSED")))))
 
 (defun orgx-diff-plan-collect (file)
   "Collect editing-plan steps from FILE in read-only mode.

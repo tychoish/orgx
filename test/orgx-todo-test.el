@@ -22,14 +22,14 @@
                #'equal))
       (should (seq-set-equal-p
                org-done-keywords
-               '("DONE" "INCOMPLETE" "SKIPPED" "CANCELED" "ANSWERED"
-                 "ACKNOWLEDGED" "REJECTED" "DISMISSED")
+               '("DONE" "INCOMPLETE" "SKIPPED" "MOVED" "DELEGATED" "CANCELED"
+                 "ANSWERED" "ACKNOWLEDGED" "REJECTED" "DISMISSED")
                #'equal))
       (should-not (member "ABANDONED" org-todo-keywords-1))
       (should-not (member "IGNORED" org-todo-keywords-1)))))
 
 (ert-deftest orgx-todo-shared-terminal-states-test ()
-  "Tasks and questions can end as INCOMPLETE or SKIPPED in native Org."
+  "Tasks and questions can end as INCOMPLETE, SKIPPED, MOVED or DELEGATED."
   (let ((org-mode-hook nil)
         (org-inhibit-logging t))
     (seq-do
@@ -50,7 +50,7 @@
               (org-todo terminal)
               (should (equal terminal (org-get-todo-state)))
               (should (org-entry-is-done-p))))
-          '("INCOMPLETE" "SKIPPED"))))
+          '("INCOMPLETE" "SKIPPED" "MOVED" "DELEGATED"))))
      '("TODO" "QUESTION"))))
 
 (ert-deftest orgx-todo-duplicate-key-test ()
@@ -113,7 +113,7 @@
 ;;; orgx-todo-test.el ends here
 
 (ert-deftest orgx-todo-default-logging-test ()
-  "Org logs a note for ANSWERED and INCOMPLETE under the default keywords."
+  "Org logs a note for ANSWERED, INCOMPLETE, MOVED and DELEGATED by default."
   (let ((org-todo-keywords orgx-todo-keywords)
         (org-mode-hook nil))
     (with-temp-buffer
@@ -121,7 +121,7 @@
       (seq-do
        (lambda (state)
          (should (eq 'note (cadr (assoc state org-todo-log-states)))))
-       '("ANSWERED" "INCOMPLETE")))))
+       '("ANSWERED" "INCOMPLETE" "MOVED" "DELEGATED")))))
 
 (ert-deftest orgx-todo-invalid-logging-marker-test ()
   "A logging marker Org cannot parse is rejected, not silently ignored."
