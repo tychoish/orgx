@@ -689,11 +689,14 @@ none).  oab, bound buffer-locally in that buffer, calls back into
                                              (hitl-plan-op-name op)))
                          (assq-delete-all dispatch-key org-agenda-bulk-custom-functions)))
                   (unread-command-events (list dispatch-key)))
-              ;; Suppress `org-agenda-redo' inside oab if the buffer has no
-              ;; `org-agenda-redo-command' or while more operations remain.
+              ;; Suppress `org-agenda-redo' inside oab for internal hidden batch
+              ;; buffers, when `org-agenda-redo-command' is unset, or while
+              ;; more operations remain.
               (cl-letf (((symbol-function 'org-agenda-redo)
                          (if (and (bound-and-true-p org-agenda-redo-command)
-                                  last-op-p)
+                                  last-op-p
+                                  (not (string-prefix-p " *Org Agenda(orgx-bulk"
+                                                        (buffer-name))))
                              (symbol-function 'org-agenda-redo)
                            #'ignore)))
                 (orgx-bulk--without-display

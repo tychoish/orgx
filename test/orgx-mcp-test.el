@@ -31,6 +31,7 @@ Signal an error carrying the handler's error message on failure."
   `(let* ((orgx-bulk-directory (make-temp-file "orgx-mcp-bulk-dir-" t))
           (,var (make-temp-file "orgx-mcp-" nil ".org" ,content))
           (org-todo-keywords '((sequence "TODO" "|" "DONE" "CANCELED")))
+          (org-agenda-files (list ,var))
           (hitl-plan--store (make-hash-table :test #'equal))
           (orgx-bulk-mcp-allowed-files (list ,var))
           (orgx-bulk-log-notes 'ignore))

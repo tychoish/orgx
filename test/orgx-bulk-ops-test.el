@@ -274,14 +274,18 @@
                   :targets targets
                   :ops (list (list 'todo-state orgx-bulk-cancel-pseudo-state))))
            (step (car (hitl-plan-steps plan)))
-           (alts (hitl-plan-step-alternatives plan step))
+           (alts (orgx-bulk-ops--todo-state-alternatives plan step))
            (labels (mapcar (lambda (a) (plist-get a :label)) alts)))
       (should (member "todo -> ANSWERED" labels))
       (should (member "todo -> DISMISSED" labels))
       (should (member "todo -> SKIPPED" labels))
       ;; Same-sequence done states appear before other-sequence states.
       (should (< (seq-position labels "todo -> DISMISSED")
-                 (seq-position labels "todo -> CANCELED"))))))
+                 (seq-position labels "todo -> CANCELED")))
+      (when (fboundp 'hitl-plan-step-alternatives)
+        (should (equal labels
+                       (mapcar (lambda (a) (plist-get a :label))
+                               (hitl-plan-step-alternatives plan step))))))))
 
 ;;; Notes Policy (`ignore', `one', `each')
 
