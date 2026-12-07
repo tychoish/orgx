@@ -499,12 +499,15 @@ spec's :extra)."
     (unless (or (eql old-key key) (orgx-bulk-op-spec-builtin-oab old))
       (setq org-agenda-bulk-custom-functions
             (assq-delete-all old-key org-agenda-bulk-custom-functions))))
-  (let ((spec (hitl-plan-register-op 'org-agenda name
-                :key key :label label :read-args read-args :apply apply
-                :describe describe :from-json from-json :schema schema
-                :validate validate :queueable queueable
-                :order-last order-last :alternatives alternatives
-                :extra (and builtin-oab '(:builtin-oab t)))))
+  (let ((spec (apply #'hitl-plan-register-op 'org-agenda name
+                     :key key :label label :read-args read-args :apply apply
+                     :describe describe :from-json from-json :schema schema
+                     :validate validate :queueable queueable
+                     :order-last order-last
+                     :extra (and builtin-oab '(:builtin-oab t))
+                     (when (and alternatives
+                                (fboundp 'hitl-plan-step-alternatives))
+                       (list :alternatives alternatives)))))
     (when (and key (not builtin-oab) (not (memq key orgx-bulk-oab-builtin-keys)))
       (setq org-agenda-bulk-custom-functions
             (cons (list key (orgx-bulk--make-oab-wrapper name))
