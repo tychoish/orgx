@@ -428,6 +428,55 @@
                                  (mapcar #'hitl-plan-step-target (hitl-plan-steps plan)))
                          '("A" "B"))))))))
 
+(ert-deftest orgx-bulk-todo-state-prompts-from-and-to-test ()
+  "Interactive `orgx-bulk-todo-state' prompts for from-states and to-state."
+  (orgx-bulk-test--with-env f "#+TODO: TODO INPROGRESS | DONE CANCELED\n* TODO Alpha\n* INPROGRESS Beta\n* DONE Gamma\n"
+    (with-current-buffer (find-file-noselect f)
+      (org-mode)
+      (org-set-regexps-and-options)
+      (let ((plan nil))
+        (cl-letf (((symbol-function 'completing-read-multiple)
+                   (lambda (&rest _) '("INPROGRESS")))
+                  ((symbol-function 'completing-read)
+                   (lambda (prompt &rest _)
+                     (if (string-prefix-p "To state" prompt) "DONE" "current buffer")))
+                  ((symbol-function 'read-string) (lambda (&rest _) ""))
+                  ((symbol-function 'orgx-bulk-review)
+                   (lambda (p &rest _) (setq plan p))))
+          (call-interactively #'orgx-bulk-todo-state))
+        (should (equal (mapcar (lambda (tg) (plist-get tg :heading))
+                               (mapcar #'hitl-plan-step-target (hitl-plan-steps plan)))
+                       '("Beta")))
+        (should (equal '("DONE")
+                       (hitl-plan-op-args (car (hitl-plan-ops plan)))))))))
+
+(ert-deftest orgx-bulk-halted-denote-scope-preserves-abandoned-status-test ()
+  "Halted denote plan scope targets open tasks and keeps halted status."
+  (orgx-bulk-test--with-env f "#+TODO: TODO | DONE CANCELED\n#+TODO: QUESTION | ANSWERED DISMISSED\n#+filetags: :agent:plan:\n#+execution_status: abandoned\n* TODO Open One\n* QUESTION Open Q :question:\n"
+    (with-current-buffer (find-file-noselect f)
+      (org-mode)
+      (org-set-regexps-and-options))
+    (cl-letf (((symbol-function 'orgx-denote-halted-plan-files) (lambda () (list f)))
+              ((symbol-function 'orgx-denote-plan-file-p) (lambda (_file) t)))
+      (let* ((pair (orgx-bulk-batch-for-scope '(:type halted-denote-files :only-open t)))
+             (targets (cdr pair))
+             (plan (orgx-bulk-create-plan
+                    :scope '(:type halted-denote-files :only-open t)
+                    :targets targets
+                    :ops (list (list 'todo-state orgx-bulk-cancel-pseudo-state)))))
+        (unwind-protect
+            (progn
+              (should (= 2 (length targets)))
+              (orgx-bulk-execute plan)
+              (should (eq 'complete (hitl-plan-status plan)))
+              (with-temp-buffer
+                (insert-file-contents f)
+                (should (string-match-p "^#\\+execution_status: abandoned" (buffer-string)))
+                (should (string-match-p "^\\* CANCELED Open One" (buffer-string)))
+                (should (string-match-p "^\\* DISMISSED Open Q" (buffer-string)))))
+          (when (buffer-live-p (car pair))
+            (kill-buffer (car pair))))))))
+
 (ert-deftest orgx-bulk-without-display-restores-windows-test ()
   ;; Popping a buffer inside the macro neither shows it nor changes windows.
   (let ((buf (generate-new-buffer " *orgx-display-probe*"))

@@ -62,6 +62,7 @@
 (declare-function org-id-store-link "org-id")
 (declare-function consult-org-heading "consult")
 (declare-function orgx-denote-setup-agenda-commands "orgx-denote")
+(declare-function orgx-denote-file-suppressed-p "orgx-denote")
 
 (declare-function orgx-capture "orgx-capture")
 (declare-function orgx-capture-reset-templates "orgx-capture")
@@ -441,22 +442,25 @@ processed; descendants move with their parent."
 
 (defun orgx-skip-unless-open-question ()
   "Skip headings in agenda views that are not open human questions."
-  (if (and (fboundp 'orgx-denote-file-completed-p)
-           (bound-and-true-p orgx-denote-agenda-suppress-completed)
-           (orgx-denote-file-completed-p (buffer-file-name)))
+  (if (if (fboundp 'orgx-denote-file-suppressed-p)
+          (orgx-denote-file-suppressed-p (buffer-file-name))
+        (and (fboundp 'orgx-denote-file-completed-p)
+             (bound-and-true-p orgx-denote-agenda-suppress-completed)
+             (orgx-denote-file-completed-p (buffer-file-name))))
       (point-max)
     (let* ((hl (org-get-heading t t t t))
            (todo (org-get-todo-state))
            (local-tags (org-get-tags nil t))
-           (is-answered (or (equal todo "ANSWERED")
-                            (equal todo "DONE")
-                            (and hl (string-prefix-p "ANSWERED " hl))))
+           (done-kws (or (bound-and-true-p org-done-keywords)
+                         '("ANSWERED" "DONE")))
+           (is-closed (or (and todo (member todo done-kws))
+                          (and hl (string-prefix-p "ANSWERED " hl))))
            (is-metadata (member hl '("Context" "Response" "LOGBOOK" "PROPERTIES")))
            (is-sub-under-question (and (not (member "question" local-tags))
                                        (save-excursion
                                          (and (org-up-heading-safe)
                                               (member "question" (org-get-tags nil t)))))))
-      (if (or is-answered is-metadata is-sub-under-question)
+      (if (or is-closed is-metadata is-sub-under-question)
           (save-excursion (org-end-of-subtree t) (point))
         nil))))
 
@@ -509,14 +513,6 @@ Return a marker at the new question."
         (insert context)
         (unless (bolp) (insert "\n"))))
     marker))
-
-(defun orgx-enforce-question-answered ()
-  "Block closing a :question:-tagged heading with any DONE state but ANSWERED."
-  (when (and (member org-state org-done-keywords)
-             (not (string= org-state "ANSWERED"))
-             (member "question" (org-get-tags)))
-    (org-todo org-last-state)
-    (user-error "Headings tagged :question: can only be closed with ANSWERED, not %s" org-state)))
 
 ;;; Agenda view dispatcher
 
@@ -852,7 +848,6 @@ Only the display changes.  Widths are `orgx-table-shrink-width'."
   (orgx--enable-visual-line)
   (orgx--enable-table-shrink)
   (add-hook 'org-ctrl-c-ctrl-c-hook #'orgx-set-weekday-of-timestamp nil t)
-  (add-hook 'org-after-todo-state-change-hook #'orgx-enforce-question-answered nil t)
   (add-hook 'org-shiftup-final-hook #'windmove-up nil t)
   (add-hook 'org-shiftleft-final-hook #'windmove-left nil t)
   (add-hook 'org-shiftdown-final-hook #'windmove-down nil t)
@@ -865,7 +860,6 @@ Only the display changes.  Widths are `orgx-table-shrink-width'."
   (orgx--disable-visual-line)
   (orgx--disable-table-shrink)
   (remove-hook 'org-ctrl-c-ctrl-c-hook #'orgx-set-weekday-of-timestamp t)
-  (remove-hook 'org-after-todo-state-change-hook #'orgx-enforce-question-answered t)
   (remove-hook 'org-shiftup-final-hook #'windmove-up t)
   (remove-hook 'org-shiftleft-final-hook #'windmove-left t)
   (remove-hook 'org-shiftdown-final-hook #'windmove-down t)
@@ -939,7 +933,7 @@ Activates `orgx-command-map' under \\`C-c o'."
   '((sequence "TODO(t)" "INPROGRESS(n!)" "BLOCKED(b!)" "HOLD(h!)" "|"
               "DONE(d!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "MOVED(o@)" "DELEGATED(e@)" "CANCELED(x!)")
     (sequence "QUESTION(q)" "CONSIDER(c)" "MUST(m)" "|"
-              "ANSWERED(a@)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "MOVED(o@)" "DELEGATED(e@)" "REJECTED(r!)" "DISMISSED(p!)"))
+              "ANSWERED(a@)" "ACKNOWLEDGED(k!)" "INCOMPLETE(i@)" "SKIPPED(s!)" "MOVED(o@)" "DELEGATED(e@)" "REJECTED(r!)" "DISMISSED(p!)" "CANCELED(x!)"))
   "Default todo keywords for orgx GTD workflow.
 MOVED ends a heading whose work now lives elsewhere, such as a ticket.
 DELEGATED ends one that someone else now owns.  Both prompt for a note,

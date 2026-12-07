@@ -23,6 +23,7 @@
 (require 'orgx-bulk)
 
 (declare-function orgx-denote-files "orgx-denote")
+(declare-function orgx-denote-halted-plan-files "orgx-denote")
 (declare-function orgx-denote-warm-buffers-and-run "orgx-denote")
 (declare-function orgx-bulk-review "orgx-bulk-buffer")
 (declare-function orgx-bulk--agenda-buffer-p "orgx-bulk")
@@ -149,6 +150,7 @@ an error for MCP-origin plans and `files' otherwise."
       ("buffer" 'buffer)
       ("agenda-files" 'agenda-files)
       ((or "denote-files" "denote") 'denote-files)
+      ((or "halted-denote-files" "halted-denote") 'halted-denote-files)
       ("files" 'files)
       (_ (if (hitl-plan-restricted-p)
              (error "Unknown scope type: %s" (truncate-string-to-width name 40 nil nil "..."))
@@ -177,6 +179,11 @@ file list the caller gave."
       (seq-filter (lambda (f) (and (stringp f) (file-exists-p f)))
                   (mapcar #'expand-file-name
                           (and (fboundp 'orgx-denote-files) (orgx-denote-files)))))
+     ((eq type 'halted-denote-files)
+      (seq-filter (lambda (f) (and (stringp f) (file-exists-p f)))
+                  (mapcar #'expand-file-name
+                          (and (fboundp 'orgx-denote-halted-plan-files)
+                               (orgx-denote-halted-plan-files)))))
      ((hitl-plan-restricted-p)
       (unless (proper-list-p named) (error "Scope files must be a list"))
       (mapcar #'orgx-bulk--check-file named))
@@ -419,12 +426,14 @@ steps.  Returns the agenda buffer."
 
 ;;; Interactive Scope Reader (used by `orgx-bulk-todo-state')
 
-(defun orgx-bulk-batch-read-scope (&optional no-match)
+(defun orgx-bulk-batch-read-scope (&optional no-match from-states)
   "Interactively read a bulk scope and return `(SCOPE TARGETS DESCRIPTION)'.
-Unless NO-MATCH, also ask for an Org tags/properties match; with it the
-scope takes every open heading (any TODO or QUESTION state)."
+Unless NO-MATCH, also ask for an Org tags/properties match; with it (and
+no FROM-STATES) the scope takes every open heading.  When FROM-STATES is
+non-nil, restrict targets to headings in those TODO states."
   (if (derived-mode-p 'org-agenda-mode)
-      (let* ((scope (list :type 'agenda :buffer-name (buffer-name)))
+      (let* ((scope (append (list :type 'agenda :buffer-name (buffer-name))
+                            (when from-states (list :from-states from-states))))
              (pair (orgx-bulk-batch-for-scope scope)))
         (list (plist-put scope :buffer-name (buffer-name (car pair)))
               (cdr pair)
@@ -435,14 +444,17 @@ scope takes every open heading (any TODO or QUESTION state)."
                               '("current buffer"))
                             '("agenda files")
                             (when (fboundp 'orgx-denote-files)
-                              '("denote files")))
+                              '("denote files"))
+                            (when (fboundp 'orgx-denote-halted-plan-files)
+                              '("halted/abandoned denote plans")))
                     nil t))
            (match (if no-match
                       ""
                     (string-trim
                      (read-string
-                      "Tags/property match, e.g. +tag or TODO=\"QUESTION\" (empty: all open): "))))
+                      "Tags/property match, e.g. +tag or TODO=\"QUESTION\" (empty: all): "))))
            (match-or-nil (unless (string-empty-p match) match))
+           (only-open (and (null match-or-nil) (null from-states)))
            (scope
             (pcase choice
               ("current buffer"
@@ -450,17 +462,26 @@ scope takes every open heading (any TODO or QUESTION state)."
                      :file (buffer-file-name)
                      :files (list (buffer-file-name))
                      :match match-or-nil
-                     :only-open (null match-or-nil)))
+                     :from-states from-states
+                     :only-open only-open))
               ("agenda files"
                (list :type 'agenda-files
                      :files (org-agenda-files)
                      :match match-or-nil
-                     :only-open (null match-or-nil)))
+                     :from-states from-states
+                     :only-open only-open))
               ("denote files"
                (list :type 'denote-files
                      :files (orgx-denote-files)
                      :match match-or-nil
-                     :only-open (null match-or-nil)))))
+                     :from-states from-states
+                     :only-open only-open))
+              ("halted/abandoned denote plans"
+               (list :type 'halted-denote-files
+                     :files (orgx-denote-halted-plan-files)
+                     :match match-or-nil
+                     :from-states from-states
+                     :only-open only-open))))
            (pair (orgx-bulk-batch-for-scope scope))
            (buf (car pair))
            (targets (cdr pair)))

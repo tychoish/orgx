@@ -908,37 +908,26 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
   (should (equal "a : Agenda (week/day)"
                  (orgx--agenda-view-candidate '("a" "Agenda (week/day)") 2))))
 
-(ert-deftest orgx-enforce-question-answered-blocks-done-test ()
-  "A :question: heading refuses to close as DONE while orgx-mode is active."
+(ert-deftest orgx-question-allows-done-and-shared-terminal-states-test ()
+  "A :question: heading can close as DONE, ANSWERED, INCOMPLETE, SKIPPED or CANCELED."
   ;; `org-set-regexps-and-options' reads `(default-value 'org-todo-keywords)'
   ;; when the buffer has no #+TODO: lines, so the override must be a dynamic
   ;; `let', not `setq-local' (which only shadows the default, it does not
   ;; replace it).
-  (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "|" "ANSWERED" "DONE"))))
-    (with-temp-buffer
-      (orgx-test--org-mode)
-      (org-set-regexps-and-options)
-      (orgx-mode 1)
-      (insert "* TODO Sample question :question:\n")
-      (goto-char (point-min))
-      (org-back-to-heading)
-      (should-error (org-todo "DONE") :type 'user-error)
-      (should (equal "TODO" (org-get-todo-state))))))
+  (let ((org-todo-keywords orgx-todo-keywords)
+        (org-inhibit-logging t))
+    (dolist (state '("DONE" "ANSWERED" "INCOMPLETE" "SKIPPED" "CANCELED"))
+      (with-temp-buffer
+        (orgx-test--org-mode)
+        (org-set-regexps-and-options)
+        (orgx-mode 1)
+        (insert "* QUESTION Sample question :question:\n")
+        (goto-char (point-min))
+        (org-back-to-heading)
+        (org-todo state)
+        (should (equal state (org-get-todo-state)))))))
 
-(ert-deftest orgx-enforce-question-answered-allows-answered-test ()
-  "A :question: heading may close as ANSWERED while orgx-mode is active."
-  (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "|" "ANSWERED" "DONE"))))
-    (with-temp-buffer
-      (orgx-test--org-mode)
-      (org-set-regexps-and-options)
-      (orgx-mode 1)
-      (insert "* TODO Sample question :question:\n")
-      (goto-char (point-min))
-      (org-back-to-heading)
-      (org-todo "ANSWERED")
-      (should (equal "ANSWERED" (org-get-todo-state))))))
-
-(ert-deftest orgx-enforce-question-answered-ignores-untagged-test ()
+(ert-deftest orgx-question-untoggled-task-closes-done-test ()
   "A heading without :question: closes normally with DONE while orgx-mode is active."
   (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "|" "ANSWERED" "DONE"))))
     (with-temp-buffer

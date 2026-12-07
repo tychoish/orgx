@@ -64,6 +64,35 @@
   :type 'boolean
   :group 'orgx-denote)
 
+(defcustom orgx-denote-agenda-suppress-halted t
+  "Suppress items from halted, paused, or abandoned notes in composite agenda."
+  :type 'boolean
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-completed-statuses
+  '("complete" "completed" "executed" "closed" "done" "finished")
+  "Lowercase status strings marking a denote note as completed."
+  :type '(repeat string)
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-completed-tags '("x" "done")
+  "Denote tags or filetags marking a note as completed."
+  :type '(repeat string)
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-halted-statuses
+  '("abandoned" "abanoned" "aborted" "halted" "paused" "hold"
+    "canceled" "cancelled" "stopped")
+  "Lowercase status strings marking a denote note as halted or abandoned."
+  :type '(repeat string)
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-halted-tags
+  '("abandoned" "halted" "paused" "canceled" "cancelled" "hold")
+  "Denote tags or filetags marking a note as halted or abandoned."
+  :type '(repeat string)
+  :group 'orgx-denote)
+
 (defconst orgx-denote-agenda-category-width 8
   "Max width in characters for `orgx-denote-agenda-category'.")
 
@@ -101,40 +130,60 @@ Computed fresh on each call so newly added notes are picked up."
       (denote-directories)
       (seq-mapcat (lambda (dir) (directory-files-recursively dir "\\.org\\'"))))))
 
-(defun orgx-denote--buffer-completed-p ()
-  "Return non-nil if current buffer's frontmatter indicates a completed note."
+(defun orgx-denote--frontmatter-matches-p (statuses tags)
+  "Return non-nil if current buffer matches STATUSES or TAGS in frontmatter."
   (let* ((kws (org-collect-keywords '("EXECUTION_STATUS" "STATUS" "FILETAGS")))
          (status (or (car (alist-get "EXECUTION_STATUS" kws nil nil #'string-equal))
                      (car (alist-get "STATUS" kws nil nil #'string-equal))))
          (filetags (alist-get "FILETAGS" kws nil nil #'string-equal)))
-    (or (and status (member (downcase (string-trim status))
-                            '("complete" "executed" "closed")))
+    (or (and status (member (downcase (string-trim status)) statuses))
         (and filetags
              (seq-some (lambda (raw)
-                         (let ((tags (split-string raw "[: \t]+" t)))
-                           (or (member "x" tags) (member "done" tags))))
+                         (let ((ft (split-string raw "[: \t]+" t)))
+                           (seq-some (lambda (tag) (member tag ft)) tags)))
                        filetags)))))
 
-(defun orgx-denote-file-completed-p (file)
-  "Return non-nil if FILE represents a closed or completed denote note.
-Checks filename keywords for \"x\" or \"done\", and note frontmatter for
-execution_status/status of complete/executed/closed or tags :x:/:done:."
+(defun orgx-denote--file-matches-p (file statuses tags)
+  "Return non-nil if FILE matches TAGS in filename or STATUSES/TAGS frontmatter."
   (when (and file (file-exists-p file))
     (let ((kws (if (fboundp 'denote-retrieve-filename-keywords-as-list)
                    (denote-retrieve-filename-keywords-as-list file)
-                 (when (string-match "__\\([a-zA-Z0-9_]+\\)\\." (file-name-nondirectory file))
+                 (when (string-match "__\\([a-zA-Z0-9_]+\\)\\."
+                                     (file-name-nondirectory file))
                    (split-string (match-string 1 (file-name-nondirectory file)) "_")))))
-      (or (member "x" kws)
-          (member "done" kws)
+      (or (seq-some (lambda (tag) (member tag kws)) tags)
           (if-let* ((buf (get-file-buffer file)))
               (with-current-buffer buf
                 (unless (derived-mode-p 'org-mode)
                   (org-mode))
-                (orgx-denote--buffer-completed-p))
+                (orgx-denote--frontmatter-matches-p statuses tags))
             (with-temp-buffer
               (insert-file-contents file nil 0 1024)
               (delay-mode-hooks (org-mode))
-              (orgx-denote--buffer-completed-p)))))))
+              (orgx-denote--frontmatter-matches-p statuses tags)))))))
+
+(defun orgx-denote-file-completed-p (file)
+  "Return non-nil if FILE represents a closed or completed denote note.
+Checks filename keywords against `orgx-denote-completed-tags', and note
+frontmatter against `orgx-denote-completed-statuses' and those tags."
+  (orgx-denote--file-matches-p
+   file orgx-denote-completed-statuses orgx-denote-completed-tags))
+
+(defun orgx-denote-file-halted-p (file)
+  "Return non-nil if FILE represents a halted, paused, or abandoned note.
+Checks filename keywords against `orgx-denote-halted-tags', and note
+frontmatter against `orgx-denote-halted-statuses' and those tags."
+  (orgx-denote--file-matches-p
+   file orgx-denote-halted-statuses orgx-denote-halted-tags))
+
+(defun orgx-denote-file-suppressed-p (file)
+  "Return non-nil if FILE should be suppressed from denote composite agendas.
+Honors `orgx-denote-agenda-suppress-completed' and
+`orgx-denote-agenda-suppress-halted'."
+  (or (and orgx-denote-agenda-suppress-completed
+           (orgx-denote-file-completed-p file))
+      (and orgx-denote-agenda-suppress-halted
+           (orgx-denote-file-halted-p file))))
 
 (defun orgx-denote--buffer-plan-p ()
   "Return non-nil if current buffer is tagged as a plan or tracker."
@@ -168,8 +217,11 @@ execution_status/status of complete/executed/closed or tags :x:/:done:."
               (orgx-denote--buffer-plan-p)))))))
 
 (defun orgx-denote-active-files ()
-  "Return all denote files that are not closed, completed, or tagged x."
-  (seq-remove #'orgx-denote-file-completed-p (orgx-denote-files)))
+  "Return all denote files that are neither completed nor halted."
+  (seq-remove (lambda (f)
+                (or (orgx-denote-file-completed-p f)
+                    (orgx-denote-file-halted-p f)))
+              (orgx-denote-files)))
 
 (defun orgx-denote-closed-files ()
   "Return closed Denote files, including notes tagged x.
@@ -178,11 +230,9 @@ Computed on each call so agenda redo picks up newly closed notes."
 
 (defun orgx-denote-composite-files ()
   "Return files to include in the denote composite agenda view.
-When `orgx-denote-agenda-suppress-completed' is non-nil,
-excludes completed notes."
-  (if orgx-denote-agenda-suppress-completed
-      (orgx-denote-active-files)
-    (orgx-denote-files)))
+Honors `orgx-denote-agenda-suppress-completed' and
+`orgx-denote-agenda-suppress-halted'."
+  (seq-remove #'orgx-denote-file-suppressed-p (orgx-denote-files)))
 
 (defun orgx-denote-completed-plan-files ()
   "Return all denote files that are completed plans or trackers."
@@ -191,10 +241,16 @@ excludes completed notes."
                      (orgx-denote-file-completed-p f)))
               (orgx-denote-files)))
 
+(defun orgx-denote-halted-plan-files ()
+  "Return denote plan or tracker files that are halted, paused, or abandoned."
+  (seq-filter (lambda (f)
+                (and (orgx-denote-plan-file-p f)
+                     (orgx-denote-file-halted-p f)))
+              (orgx-denote-files)))
+
 (defun orgx-denote-skip-if-completed-note ()
-  "Skip the current heading if visiting a closed/completed denote note."
-  (when (and orgx-denote-agenda-suppress-completed
-             (orgx-denote-file-completed-p (buffer-file-name)))
+  "Skip the current heading if visiting a suppressed denote note."
+  (when (orgx-denote-file-suppressed-p (buffer-file-name))
     (or (outline-next-heading) (point-max))))
 
 ;;; Agenda settings and signature sorting
@@ -382,6 +438,7 @@ immediately."
      files
      (lambda ()
        (let ((orgx-denote-agenda-suppress-completed t)
+             (orgx-denote-agenda-suppress-halted t)
              (org-agenda-files files))
          (org-tags-view t "+TODO=\"TODO\"|+TODO=\"INPROGRESS\"-question")))
      :label "composite")))
@@ -563,7 +620,16 @@ With prefix ARG, scans `org-agenda-files' instead."
                  ((org-agenda-overriding-header "Agent Tasks in Completed Plans")))
       (tags "TODO=\"DONE\"|TODO=\"ANSWERED\"|TODO=\"COMPLETE\"|TODO=\"CANCELED\"|TODO=\"ABANDONED\""
             ((org-agenda-overriding-header "Completed Tasks in Completed Plans"))))
-     ,(orgx-denote-agenda-settings "Completed Plans" '(orgx-denote-completed-plan-files))))
+     ,(orgx-denote-agenda-settings "Completed Plans" '(orgx-denote-completed-plan-files)))
+    ("dh" "Halted/Abandoned Plans"
+     ((tags-todo "-agent-question-TODO=\"QUESTION\""
+                 ((org-agenda-overriding-header "Open Tasks in Halted/Abandoned Plans")))
+      (tags-todo "+agent-question-TODO=\"QUESTION\""
+                 ((org-agenda-overriding-header "Agent Tasks in Halted/Abandoned Plans")))
+      (tags "+question|TODO=\"QUESTION\""
+            ((org-agenda-skip-function #'orgx-skip-unless-open-question)
+             (org-agenda-overriding-header "Open Questions in Halted/Abandoned Plans"))))
+     ,(orgx-denote-agenda-settings "Halted/Abandoned Plans" '(orgx-denote-halted-plan-files))))
   "List of Denote agenda commands for `org-agenda-custom-commands'.")
 
 ;;;###autoload

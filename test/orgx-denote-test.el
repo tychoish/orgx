@@ -79,7 +79,7 @@ it is paired with)."
   ;; when the buffer has no #+TODO: lines, so the override must be a dynamic
   ;; `let', not `setq-local' (which only shadows the default, it does not
   ;; replace it).
-  (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "INPROGRESS" "|" "ANSWERED" "DONE"))))
+  (let ((org-todo-keywords '((sequence "TODO" "QUESTION" "INPROGRESS" "|" "ANSWERED" "DONE" "SKIPPED" "INCOMPLETE" "CANCELED"))))
     (with-temp-buffer
       (org-mode)
       (org-set-regexps-and-options)
@@ -92,6 +92,9 @@ it is paired with)."
 *** Response                                      :question:
 * ANSWERED Closed Question E :question:
 * DONE Closed Question F :question:
+* SKIPPED Closed Question G :question:
+* INCOMPLETE Closed Question H :question:
+* CANCELED Closed Question I :question:
 ")
       (let (results)
         (goto-char (point-min))
@@ -123,19 +126,33 @@ it is paired with)."
     (should (assq 'tags prefix-alist))))
 
 (ert-deftest orgx-denote-composite-files-filtering-test ()
-  "orgx-denote-composite-files respects orgx-denote-agenda-suppress-completed."
+  "orgx-denote-composite-files respects completed and halted suppression."
   (let ((dir (make-temp-file "orgx-denote-composite-files-" t)))
     (unwind-protect
         (let ((file-completed (expand-file-name "20260101T000000==1a--test-plan__agent_plan_x.org" dir))
+              (file-abandoned (expand-file-name "20260101T000002==1c--abandoned-plan__agent_plan.org" dir))
+              (file-paused (expand-file-name "20260101T000003==1d--paused-plan__agent_plan_paused.org" dir))
               (file-active (expand-file-name "20260101T000001==1b--test-plan__agent_plan.org" dir)))
           (with-temp-file file-completed (insert "#+title: Closed Note\n"))
+          (with-temp-file file-abandoned (insert "#+title: Abandoned Plan\n#+execution_status: abandoned\n"))
+          (with-temp-file file-paused (insert "#+title: Paused Plan\n"))
           (with-temp-file file-active (insert "#+title: Active Note\n"))
           (cl-letf (((symbol-function 'orgx-denote-files)
-                     (lambda () (list file-completed file-active))))
-            (let ((orgx-denote-agenda-suppress-completed t))
+                     (lambda () (list file-completed file-abandoned file-paused file-active))))
+            (let ((orgx-denote-agenda-suppress-completed t)
+                  (orgx-denote-agenda-suppress-halted t))
               (should (equal (list file-active) (orgx-denote-composite-files))))
-            (let ((orgx-denote-agenda-suppress-completed nil))
-              (should (equal (list file-completed file-active) (orgx-denote-composite-files))))))
+            (let ((orgx-denote-agenda-suppress-completed t)
+                  (orgx-denote-agenda-suppress-halted nil))
+              (should (equal (list file-abandoned file-paused file-active)
+                             (orgx-denote-composite-files))))
+            (let ((orgx-denote-agenda-suppress-completed nil)
+                  (orgx-denote-agenda-suppress-halted nil))
+              (should (equal (list file-completed file-abandoned file-paused file-active)
+                             (orgx-denote-composite-files))))
+            ;; Completed plans view excludes halted/abandoned; halted plans view finds them.
+            (should (equal (list file-completed) (orgx-denote-completed-plan-files)))
+            (should (equal (list file-abandoned file-paused) (orgx-denote-halted-plan-files)))))
       (delete-directory dir t))))
 
 (ert-deftest orgx-denote-dc-command-structure-test ()

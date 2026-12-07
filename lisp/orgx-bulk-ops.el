@@ -148,12 +148,121 @@ setting and only has to be local."
   "Pseudo `todo-state' argument meaning each heading's own sequence's done state.
 So TODO becomes DONE and QUESTION becomes ANSWERED in a single plan.")
 
+(defconst orgx-bulk-cancel-pseudo-state "@cancel"
+  "Pseudo `todo-state' argument resolving via `orgx-bulk-cancel-states'.
+So TODO becomes CANCELED and QUESTION becomes DISMISSED by default.")
+
+(defcustom orgx-bulk-cancel-states
+  '(("QUESTION" . "DISMISSED")
+    (t . "CANCELED"))
+  "Alist mapping a source state or sequence head to its cancel state.
+Used by `orgx-bulk-cancel' and the `@cancel' pseudo-state.  A string key
+matching the heading's current state wins first, then a key matching the
+heading's sequence head (such as \"TODO\" or \"QUESTION\"), falling back
+to the t entry (default \"CANCELED\")."
+  :type '(alist :key-type (choice (const :tag "Default" t) string)
+                :value-type string)
+  :group 'orgx-bulk)
+
+(defun orgx-bulk-ops--keyword-sets (&optional target)
+  "Return plist (:all :done :sets) of TODO keywords for TARGET or default."
+  (let ((buf (when-let* ((file (and (consp target) (plist-get target :file))))
+               (get-file-buffer file))))
+    (cond
+     ((and buf (buffer-live-p buf)
+           (with-current-buffer buf (derived-mode-p 'org-mode)))
+      (with-current-buffer buf
+        (list :all org-todo-keywords-1
+              :done org-done-keywords
+              :sets org-todo-sets)))
+     ((and (derived-mode-p 'org-mode) org-todo-keywords-1)
+      (list :all org-todo-keywords-1
+            :done org-done-keywords
+            :sets org-todo-sets))
+     (t
+      (let* ((raw (or (bound-and-true-p orgx-todo-keywords)
+                      (default-value 'org-todo-keywords)))
+             (all nil)
+             (done nil)
+             (sets nil))
+        (dolist (seq raw)
+          (let* ((items (org-remove-keyword-keys (cdr seq)))
+                 (pipe (member "|" items))
+                 (seq-done (if pipe (cdr pipe) (last items)))
+                 (seq-all (remove "|" items)))
+            (push seq-all sets)
+            (setq all (append all seq-all)
+                  done (append done seq-done))))
+        (list :all (seq-uniq all)
+              :done (seq-uniq done)
+              :sets (nreverse sets)))))))
+
+(defun orgx-bulk-ops--resolve-cancel-state (from-state)
+  "Return the target cancel keyword for a heading currently in FROM-STATE."
+  (let* ((head (and from-state (org-get-todo-sequence-head from-state)))
+         (candidate (or (and from-state
+                             (alist-get from-state orgx-bulk-cancel-states
+                                        nil nil #'equal))
+                        (and head
+                             (alist-get head orgx-bulk-cancel-states
+                                        nil nil #'equal))
+                        (alist-get t orgx-bulk-cancel-states nil nil #'equal)
+                        "CANCELED")))
+    (cond
+     ((or (null org-todo-keywords-1) (member candidate org-todo-keywords-1))
+      candidate)
+     ((member "CANCELED" org-todo-keywords-1) "CANCELED")
+     ((car org-done-keywords))
+     (t 'done))))
+
+(defun orgx-bulk-ops--todo-state-alternatives (_plan step)
+  "Return alternative `todo-state' ops for STEP based on its target state."
+  (let* ((target (hitl-plan-step-target step))
+         (from-state (plist-get target :todo-state))
+         (current-op (hitl-plan-step-op step))
+         (current-arg (car (hitl-plan-op-args current-op)))
+         (info (orgx-bulk-ops--keyword-sets target))
+         (all (plist-get info :all))
+         (done (plist-get info :done))
+         (sets (plist-get info :sets))
+         (own-set (and from-state
+                       (seq-find (lambda (s) (member from-state s)) sets)))
+         (ordered (seq-uniq
+                   (append
+                    (seq-filter (lambda (k) (member k done)) own-set)
+                    own-set
+                    all)))
+         (cands nil))
+    (dolist (kw ordered)
+      (unless (equal kw current-arg)
+        (push (list :label (format "todo -> %s" kw)
+                    :annotation (cond ((and own-set (member kw own-set)
+                                            (member kw done))
+                                       "same sequence, done")
+                                      ((and own-set (member kw own-set))
+                                       "same sequence")
+                                      ((member kw done) "done")
+                                      (t "open"))
+                    :op (list 'todo-state kw))
+              cands)))
+    (dolist (pseudo (list (cons orgx-bulk-done-pseudo-state
+                                "per-sequence done (TODO->DONE, QUESTION->ANSWERED)")
+                          (cons orgx-bulk-cancel-pseudo-state
+                                "per-sequence cancel per orgx-bulk-cancel-states")))
+      (unless (equal (car pseudo) current-arg)
+        (push (list :label (format "todo -> %s" (car pseudo))
+                    :annotation (cdr pseudo)
+                    :op (list 'todo-state (car pseudo)))
+              cands)))
+    (nreverse cands)))
+
 (defun orgx-bulk-ops--validate-todo-state (state)
   "Return a problem string if STATE is not a valid TODO keyword, or nil."
   (cond
    ((or (null state) (string-empty-p state))
     "empty target state")
-   ((equal state orgx-bulk-done-pseudo-state)
+   ((or (equal state orgx-bulk-done-pseudo-state)
+        (equal state orgx-bulk-cancel-pseudo-state))
     nil)
    ((and org-todo-keywords-1 (not (member state org-todo-keywords-1)))
     (format "unknown state %s" state))))
@@ -184,15 +293,19 @@ So TODO becomes DONE and QUESTION becomes ANSWERED in a single plan.")
     ;; A blocked `org-todo' quietly leaves the buffer untouched.  An unchanged
     ;; state alone is not failure: repeating tasks revert to TODO but edit the
     ;; heading.
-    (let ((tick (buffer-chars-modified-tick))
-          (done-p (equal state orgx-bulk-done-pseudo-state)))
-      (org-todo (if done-p 'done state))
-      (unless (or (if done-p
+    (let* ((tick (buffer-chars-modified-tick))
+           (done-p (equal state orgx-bulk-done-pseudo-state))
+           (cancel-p (equal state orgx-bulk-cancel-pseudo-state))
+           (target (if cancel-p
+                       (orgx-bulk-ops--resolve-cancel-state from-state)
+                     state)))
+      (org-todo (if (or done-p (eq target 'done)) 'done target))
+      (unless (or (if (or done-p (eq target 'done))
                       (member (org-get-todo-state) org-done-keywords)
-                    (equal (org-get-todo-state) state))
+                    (equal (org-get-todo-state) target))
                   (/= tick (buffer-chars-modified-tick)))
-        (error "TODO state change to %s blocked" state))
-      (when done-p
+        (error "TODO state change to %s blocked" target))
+      (when (or done-p cancel-p)
         (setq state (org-get-todo-state))))
     (when (and (memq log-mode '(one each))
                note-text
@@ -205,12 +318,17 @@ So TODO becomes DONE and QUESTION becomes ANSWERED in a single plan.")
   :builtin-oab t
   :queueable t
   :read-args (lambda ()
-               (list (completing-read
-                      "Todo state: "
-                      (seq-uniq (append org-todo-keywords-1 org-done-keywords))
-                      nil nil)))
+               (let ((info (orgx-bulk-ops--keyword-sets)))
+                 (list (completing-read
+                        "Todo state: "
+                        (seq-uniq (append (list orgx-bulk-done-pseudo-state
+                                                orgx-bulk-cancel-pseudo-state)
+                                          (plist-get info :all)
+                                          (plist-get info :done)))
+                        nil nil))))
   :validate #'orgx-bulk-ops--validate-todo-state
   :apply #'orgx-bulk-ops--apply-todo-state
+  :alternatives #'orgx-bulk-ops--todo-state-alternatives
   :describe (lambda (state) (format "todo -> %s" state))
   :from-json (lambda (args)
                (list (orgx-bulk-ops--json-get args 'state 'to_state 'todo)))

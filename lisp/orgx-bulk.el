@@ -469,13 +469,13 @@ missing or corrupt.  Legacy files lacking `:domain' are migrated by the
 
 (cl-defun orgx-bulk-register-op
     (name &key key label read-args apply describe from-json schema validate
-          queueable order-last builtin-oab)
+          queueable order-last builtin-oab alternatives)
   "Register bulk operation NAME and bridge KEY into custom functions.
 The operation is registered with `hitl-plan-register-op' in the `org-agenda'
 domain.  LABEL, READ-ARGS, APPLY, DESCRIBE, FROM-JSON, SCHEMA, VALIDATE,
-QUEUEABLE, and ORDER-LAST configure the `hitl-plan-op-spec'; BUILTIN-OAB
-marks KEY as owned by `org-agenda-bulk-action' (stored in the spec's
-:extra)."
+QUEUEABLE, ORDER-LAST, and ALTERNATIVES configure the `hitl-plan-op-spec';
+BUILTIN-OAB marks KEY as owned by `org-agenda-bulk-action' (stored in the
+spec's :extra)."
   (declare (indent 1))
   (unless (symbolp name)
     (user-error "Operation name must be a symbol: %S" name))
@@ -503,7 +503,7 @@ marks KEY as owned by `org-agenda-bulk-action' (stored in the spec's
                 :key key :label label :read-args read-args :apply apply
                 :describe describe :from-json from-json :schema schema
                 :validate validate :queueable queueable
-                :order-last order-last
+                :order-last order-last :alternatives alternatives
                 :extra (and builtin-oab '(:builtin-oab t)))))
     (when (and key (not builtin-oab) (not (memq key orgx-bulk-oab-builtin-keys)))
       (setq org-agenda-bulk-custom-functions
@@ -781,7 +781,9 @@ PLAN after each step and runs `orgx-bulk-step-functions' and
 (defun orgx-bulk-denote-sync-execution-status (file _steps _plan)
   "Sync `#+execution_status:' of denote plan FILE with its open tasks.
 Becomes `complete' when no open todo remains, else `in-progress'.  Only an
-existing keyword line is rewritten; the current buffer must visit FILE."
+existing keyword line is rewritten, and halted/abandoned statuses in
+`orgx-denote-halted-statuses' are left untouched; the current buffer must
+visit FILE."
   (when (and (fboundp 'orgx-denote-plan-file-p)
              (orgx-denote-plan-file-p file))
     (save-excursion
@@ -799,35 +801,66 @@ existing keyword line is rewritten; the current buffer must visit FILE."
                               (when (string-equal (upcase (org-element-property :key k)) "EXECUTION_STATUS")
                                 k))
                             nil t)))
-            (let ((current (string-trim (or (org-element-property :value kw) ""))))
-              (unless (string-equal current new)
+            (let ((current (string-trim (or (org-element-property :value kw) "")))
+                  (halted (and (boundp 'orgx-denote-halted-statuses)
+                               orgx-denote-halted-statuses)))
+              (unless (or (string-equal current new)
+                          (member (downcase current) halted))
                 (goto-char (org-element-property :begin kw))
                 (delete-region (point) (line-end-position))
                 (insert (format "#+execution_status: %s" new))))))))))
 
 ;;; Interactive Entry Point (`C-c o b')
 
+(declare-function orgx-bulk-ops--keyword-sets "orgx-bulk-ops")
+(defvar orgx-bulk-done-pseudo-state)
+(defvar orgx-bulk-cancel-pseudo-state)
+
+(defun orgx-bulk--read-from-states ()
+  "Prompt for source TODO state(s) to filter by, or nil for all open."
+  (require 'orgx-bulk-ops)
+  (let* ((info (orgx-bulk-ops--keyword-sets))
+         (cands (seq-uniq (append (plist-get info :all)
+                                  (plist-get info :done))))
+         (chosen (completing-read-multiple
+                  "From state(s) (empty: all open): " cands nil t)))
+    (seq-remove #'string-empty-p chosen)))
+
+(defun orgx-bulk--read-to-state (&optional prompt default)
+  "Prompt with PROMPT for a target TODO state or pseudo-state.
+DEFAULT, when non-nil, is offered as the default input."
+  (require 'orgx-bulk-ops)
+  (let* ((info (orgx-bulk-ops--keyword-sets))
+         (cands (seq-uniq (append (list orgx-bulk-done-pseudo-state
+                                        orgx-bulk-cancel-pseudo-state)
+                                  (plist-get info :all)
+                                  (plist-get info :done)))))
+    (completing-read (or prompt "To state: ") cands nil nil nil nil default)))
+
 ;;;###autoload
-(defun orgx-bulk-todo-state (state &optional no-match)
+(defun orgx-bulk-todo-state (state &optional no-match from-states)
   "Create a bulk plan moving headings to STATE and open its plan buffer.
 Scope is the agenda's marked (or all) entries when called from an agenda,
-otherwise the current buffer, the agenda files, or the denote files.
-Unless NO-MATCH, a match string narrows the scope."
+otherwise the current buffer, agenda files, denote files, or
+halted/abandoned denote plans.  When FROM-STATES is non-nil (or prompted
+interactively), only headings in those states are targeted.  Unless
+NO-MATCH, a match string narrows the scope."
   (interactive
-   (list (completing-read "Move to state: "
-                          (seq-uniq (append org-todo-keywords-1 org-done-keywords))
-                          nil nil)))
+   (let* ((from (orgx-bulk--read-from-states))
+          (to (orgx-bulk--read-to-state)))
+     (list to nil from)))
   (require 'orgx-bulk-ops)
   (require 'orgx-bulk-agenda)
   (require 'orgx-bulk-buffer)
-  (pcase-let ((`(,scope ,targets ,desc) (orgx-bulk-batch-read-scope no-match)))
+  (pcase-let ((`(,scope ,targets ,desc)
+               (orgx-bulk-batch-read-scope no-match from-states)))
     (unless targets
       (user-error "No matching tasks (scope: %s)" desc))
-    (let* ((note (when (eq orgx-bulk-log-notes 'one)
-                   (read-string (format "Log note for -> %s: "
-                                        (if (equal state orgx-bulk-done-pseudo-state)
-                                            "done"
-                                          state)))))
+    (let* ((state-label (cond ((equal state orgx-bulk-done-pseudo-state) "done")
+                              ((equal state orgx-bulk-cancel-pseudo-state) "cancel")
+                              (t state)))
+           (note (when (eq orgx-bulk-log-notes 'one)
+                   (read-string (format "Log note for -> %s: " state-label))))
            (plan (orgx-bulk-create-plan
                   :scope scope
                   :targets targets
@@ -847,11 +880,20 @@ DONE, QUESTION to ANSWERED).  See `orgx-bulk-todo-state' for scope."
   (orgx-bulk-todo-state orgx-bulk-done-pseudo-state t))
 
 ;;;###autoload
-(defun orgx-bulk-cancel ()
-  "Bulk-close every open heading in scope as CANCELED, TODO and QUESTION alike.
-See `orgx-bulk-todo-state' for scope."
-  (interactive)
-  (orgx-bulk-todo-state "CANCELED" t))
+(defun orgx-bulk-cancel (&optional arg)
+  "Bulk-close open headings in scope using `orgx-bulk-cancel-states'.
+By default uses `@cancel' (which maps each heading's sequence or state via
+`orgx-bulk-cancel-states', e.g. TODO to CANCELED and QUESTION to
+DISMISSED) across all open headings.  With prefix ARG, prompts for source
+state(s), target state, and optional match filter."
+  (interactive "P")
+  (require 'orgx-bulk-ops)
+  (if arg
+      (let* ((from (orgx-bulk--read-from-states))
+             (to (orgx-bulk--read-to-state "Cancel to state: "
+                                           orgx-bulk-cancel-pseudo-state)))
+        (orgx-bulk-todo-state to nil from))
+    (orgx-bulk-todo-state orgx-bulk-cancel-pseudo-state t)))
 
 (provide 'orgx-bulk)
 ;;; orgx-bulk.el ends here

@@ -251,6 +251,38 @@
     (with-current-buffer (find-file-noselect f)
       (should (equal (org-map-entries #'org-get-todo-state) '("CANCELED" "CANCELED"))))))
 
+(ert-deftest orgx-bulk-ops-todo-state-cancel-pseudo-test ()
+  ;; "@cancel" resolves per-sequence/state via `orgx-bulk-cancel-states'.
+  (orgx-bulk-ops-test--with-env f "#+TODO: TODO | DONE CANCELED\n#+TODO: QUESTION | ANSWERED DISMISSED\n* TODO A\n* QUESTION B :question:\n"
+    (with-current-buffer (find-file-noselect f)
+      (org-mode)
+      (org-set-regexps-and-options))
+    (let ((orgx-bulk-cancel-states '(("QUESTION" . "DISMISSED") (t . "CANCELED"))))
+      (orgx-bulk-ops-test--run f (list (list 'todo-state orgx-bulk-cancel-pseudo-state))))
+    (with-current-buffer (find-file-noselect f)
+      (should (equal (org-map-entries #'org-get-todo-state) '("CANCELED" "DISMISSED"))))))
+
+(ert-deftest orgx-bulk-ops-todo-state-alternatives-test ()
+  "todo-state :alternatives prioritizes same-sequence states for the step target."
+  (orgx-bulk-ops-test--with-env f "#+TODO: TODO HOLD | DONE CANCELED\n#+TODO: QUESTION | ANSWERED DISMISSED SKIPPED\n* QUESTION B :question:\n"
+    (with-current-buffer (find-file-noselect f)
+      (org-mode)
+      (org-set-regexps-and-options))
+    (let* ((targets (orgx-bulk-ops-test--targets f))
+           (plan (orgx-bulk-create-plan
+                  :scope (list :type 'files :files (list f))
+                  :targets targets
+                  :ops (list (list 'todo-state orgx-bulk-cancel-pseudo-state))))
+           (step (car (hitl-plan-steps plan)))
+           (alts (hitl-plan-step-alternatives plan step))
+           (labels (mapcar (lambda (a) (plist-get a :label)) alts)))
+      (should (member "todo -> ANSWERED" labels))
+      (should (member "todo -> DISMISSED" labels))
+      (should (member "todo -> SKIPPED" labels))
+      ;; Same-sequence done states appear before other-sequence states.
+      (should (< (seq-position labels "todo -> DISMISSED")
+                 (seq-position labels "todo -> CANCELED"))))))
+
 ;;; Notes Policy (`ignore', `one', `each')
 
 (ert-deftest orgx-bulk-ops-notes-ignore-and-one-test ()

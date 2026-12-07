@@ -29,7 +29,7 @@
       (should-not (member "IGNORED" org-todo-keywords-1)))))
 
 (ert-deftest orgx-todo-shared-terminal-states-test ()
-  "Tasks and questions can end as INCOMPLETE, SKIPPED, MOVED or DELEGATED."
+  "Tasks and questions can end as INCOMPLETE, SKIPPED, MOVED, DELEGATED or CANCELED."
   (let ((org-mode-hook nil)
         (org-inhibit-logging t))
     (seq-do
@@ -50,7 +50,7 @@
               (org-todo terminal)
               (should (equal terminal (org-get-todo-state)))
               (should (org-entry-is-done-p))))
-          '("INCOMPLETE" "SKIPPED" "MOVED" "DELEGATED"))))
+          '("INCOMPLETE" "SKIPPED" "MOVED" "DELEGATED" "CANCELED"))))
      '("TODO" "QUESTION"))))
 
 (ert-deftest orgx-todo-duplicate-key-test ()
