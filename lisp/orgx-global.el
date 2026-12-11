@@ -16,6 +16,8 @@
 (declare-function orgx-gist-export-public "orgx")
 (declare-function orgx-capture "orgx")
 (declare-function orgx-capture-shell "orgx-capture-shell")
+(declare-function orgx-capture-shell-new "orgx-capture-shell")
+(declare-function orgx-capture-shell-switch "orgx-capture-shell")
 (declare-function orgx-capture-shell-toggle "orgx-capture-shell")
 (declare-function orgx-capture-shell-transient "orgx-capture-shell")
 (declare-function orgx-capture-shell-execute-command "orgx-capture-shell")
@@ -62,6 +64,8 @@
 (autoload 'orgx-denote-agenda-todo-files "orgx-denote" nil t)
 (autoload 'org-agenda-kill-all-agenda-buffers "org-agenda" nil t)
 (autoload 'org-refile "org-refile" nil t)
+(autoload 'orgx-capture-shell-new "orgx-capture-shell" nil t)
+(autoload 'orgx-capture-shell-switch "orgx-capture-shell" nil t)
 (autoload 'orgx-capture-shell-transient "orgx-capture-shell" nil t)
 (autoload 'orgx-capture-shell-execute-command "orgx-capture-shell" nil t)
 (autoload 'org-annotate-file "org-annotate-file" nil t)
@@ -101,6 +105,8 @@
   "r" #'org-capture-refile
   "w" #'org-capture-refile
   "s" #'orgx-capture-shell
+  "n" #'orgx-capture-shell-new
+  "b" #'orgx-capture-shell-switch
   "x" #'orgx-capture-shell-transient)
 
 (defvar-keymap orgx-archive-map
@@ -235,6 +241,7 @@ is provided."
   (advice-remove 'org-capture #'orgx-global--before-capture)
   (advice-remove 'orgx-capture #'orgx-global--before-capture)
   (advice-remove 'orgx-capture-shell #'orgx-global--before-capture)
+  (advice-remove 'orgx-capture-shell-new #'orgx-global--before-capture)
   (advice-remove 'orgx-capture-shell-toggle #'orgx-global--before-capture))
 
 (defun orgx-global--before-agenda (&rest _)
@@ -256,6 +263,7 @@ is provided."
         (advice-add 'org-capture :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture-shell :before #'orgx-global--before-capture)
+        (advice-add 'orgx-capture-shell-new :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture-shell-toggle :before #'orgx-global--before-capture)
         (when (and (featurep 'org)
                    (or (featurep 'orgx) (not load-in-progress)))
@@ -277,6 +285,7 @@ is provided."
     (advice-remove 'org-capture #'orgx-global--before-capture)
     (advice-remove 'orgx-capture #'orgx-global--before-capture)
     (advice-remove 'orgx-capture-shell #'orgx-global--before-capture)
+    (advice-remove 'orgx-capture-shell-new #'orgx-global--before-capture)
     (advice-remove 'orgx-capture-shell-toggle #'orgx-global--before-capture)
     (when (featurep 'orgx)
       (orgx--disable-advice)

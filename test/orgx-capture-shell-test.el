@@ -1055,12 +1055,10 @@
   "Context changes update the name while preserving shell lookup."
   (let ((orgx-capture-shell-enable-flyspell nil)
         (orgx-capture-shell-enable-corfu nil)
-        (orgx-capture-shell-buffer-name "*test-capture-shell*")
-        (orgx-capture-shell--buffer nil))
+        (orgx-capture-shell-buffer-name "*test-capture-shell*"))
     (with-temp-buffer
       (orgx-capture-shell-mode)
       (let ((shell (current-buffer)))
-        (setq orgx-capture-shell--buffer shell)
         (setq orgx-capture-shell-current-file "/tmp/notes.org")
         (orgx-capture-shell-set-template 'note)
         (should (string-match-p (regexp-quote "notes.org · note") (buffer-name)))
@@ -1114,13 +1112,14 @@
 
 (ert-deftest orgx-capture-shell-reopen-after-context-change-test ()
   "A submitted template switch preserves shell identity and form defaults."
-  (let ((orgx-capture-shell--buffer nil)
-        (orgx-capture-shell-buffer-name "*test-capture-shell-reopen*")
+  (let ((orgx-capture-shell-buffer-name "*test-capture-shell-reopen*")
         (orgx-capture-shell-window-rule nil)
         (orgx-capture-shell-enable-flyspell nil)
         (orgx-capture-shell-enable-corfu nil)
         shell)
-    (cl-letf (((symbol-function 'pop-to-buffer) #'identity))
+    (cl-letf (((symbol-function 'orgx-capture-shell--buffers)
+               (lambda () (and (buffer-live-p shell) (list shell))))
+              ((symbol-function 'pop-to-buffer) #'identity))
       (unwind-protect
           (progn
             (setq shell (orgx-capture-shell))
@@ -1503,6 +1502,209 @@
         (should (string-match-p (format "\\*\\* %s" year) contents))
         (should (string-match-p (format "\\*\\*\\*\\* %s" day) contents))
         (should (string-match-p "\\*\\*\\*\\*\\* Daily entry <" contents))))))
+
+;;; Multiple concurrent capture shells
+
+(defun orgx-capture-shell-test--cleanup-shell (buf)
+  "Kill shell buffer BUF and any helper process cleanly."
+  (when (buffer-live-p buf)
+    (when-let* ((proc (get-buffer-process buf)))
+      (delete-process proc))
+    (kill-buffer buf)))
+
+(ert-deftest orgx-capture-shell-multi-unique-names-test ()
+  "Creating two shells with the same target produces unique buffers."
+  (let ((file (make-temp-file "orgx-multi-name-" nil ".org" "* Tasks\n* Inbox\n"))
+        (orgx-capture-shell-buffer-name "*test-multi-shell*")
+        (orgx-capture-shell-window-rule nil)
+        (orgx-capture-shell-enable-flyspell nil)
+        (orgx-capture-shell-enable-corfu nil)
+        s1 s2)
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (setq s1 (orgx-capture-shell-new :file file :headline "Tasks" :template 'task))
+            (setq s2 (orgx-capture-shell-new :file file :headline "Tasks" :template 'task))
+            (should (buffer-live-p s1))
+            (should (buffer-live-p s2))
+            (should-not (eq s1 s2))
+            (should-not (equal (buffer-name s1) (buffer-name s2)))
+            (with-current-buffer s2
+              (orgx-capture-shell-set-target-file file "Inbox")
+              (should (string-match-p "Inbox" (buffer-name s2))))
+            (should (string-match-p "Tasks" (buffer-name s1))))
+        (orgx-capture-shell-test--cleanup-shell s1)
+        (orgx-capture-shell-test--cleanup-shell s2)
+        (when-let* ((b (get-file-buffer file)))
+          (with-current-buffer b (set-buffer-modified-p nil))
+          (kill-buffer b))
+        (when (file-exists-p file) (delete-file file))))))
+
+(ert-deftest orgx-capture-shell-multi-isolated-contexts-and-undo-test ()
+  "Two shells capture independently with isolated undo rings and /recent."
+  (let ((f1 (make-temp-file "orgx-multi-1-" nil ".org" "* Tasks\n"))
+        (f2 (make-temp-file "orgx-multi-2-" nil ".org" "* Inbox\n"))
+        (orgx-capture-shell-buffer-name "*test-multi-iso*")
+        (orgx-capture-shell-window-rule nil)
+        (orgx-capture-shell-enable-flyspell nil)
+        (orgx-capture-shell-enable-corfu nil)
+        (orgx-capture-shell-sync-target-on-template nil)
+        (org-capture-templates nil)
+        s1 s2)
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (setq s1 (orgx-capture-shell-new :file f1 :headline "Tasks" :template 'task))
+            (setq s2 (orgx-capture-shell-new :file f2 :headline "Inbox" :template 'note))
+            (with-current-buffer s1
+              (orgx-capture-shell-input-sender (get-buffer-process s1) "First shell item"))
+            (with-current-buffer s2
+              (orgx-capture-shell-input-sender (get-buffer-process s2) "Second shell note"))
+            (should (equal (orgx-capture-shell-test--contents f1)
+                           "* Tasks\n** TODO First shell item\n"))
+            (should (equal (orgx-capture-shell-test--contents f2)
+                           "* Inbox\n** Second shell note\n"))
+            ;; Also capture into f1 from s2 to verify undo rings do not collide on f1
+            (with-current-buffer s2
+              (orgx-capture-shell-set-target-file f1 "Tasks")
+              (orgx-capture-shell-input-sender (get-buffer-process s2) "S2 into f1")
+              (should (= 2 (length orgx-capture-shell-undo-ring)))
+              (should (string-match-p "Second shell note"
+                                      (orgx-capture-shell--execute-slash-command "/recent")))
+              (should-not (string-match-p "First shell item"
+                                          (orgx-capture-shell--execute-slash-command "/recent"))))
+            (with-current-buffer s1
+              (should (= 1 (length orgx-capture-shell-undo-ring)))
+              (orgx-capture-shell--execute-slash-command "/undo")
+              (should (null orgx-capture-shell-undo-ring)))
+            ;; Only s1's entry was removed from f1; s2's entry in f1 stays
+            (should (equal (orgx-capture-shell-test--contents f1)
+                           "* Tasks\n** S2 into f1\n"))
+            (with-current-buffer s2
+              (should (= 2 (length orgx-capture-shell-undo-ring)))
+              (orgx-capture-shell--execute-slash-command "/undo"))
+            (should (equal (orgx-capture-shell-test--contents f1) "* Tasks\n")))
+        (orgx-capture-shell-test--cleanup-shell s1)
+        (orgx-capture-shell-test--cleanup-shell s2)
+        (dolist (f (list f1 f2))
+          (when-let* ((b (get-file-buffer f)))
+            (with-current-buffer b (set-buffer-modified-p nil))
+            (kill-buffer b))
+          (when (file-exists-p f) (delete-file f)))))))
+
+(ert-deftest orgx-capture-shell-new-window-placement-test ()
+  "`orgx-capture-shell-new' opens in current or split window without replacing shells."
+  (let ((f1 (make-temp-file "orgx-win-1-" nil ".org" "* Tasks\n"))
+        (f2 (make-temp-file "orgx-win-2-" nil ".org" "* Notes\n"))
+        (orgx-capture-shell-buffer-name "*test-multi-win*")
+        (orgx-capture-shell-window-rule t)
+        (orgx-capture-shell-enable-flyspell nil)
+        (orgx-capture-shell-enable-corfu nil)
+        (display-buffer-alist nil)
+        s1 s2)
+    (save-window-excursion
+      (delete-other-windows)
+      (unwind-protect
+          (progn
+            (orgx-capture-shell-register-window-rule)
+            ;; Calling from inside s1 splits and keeps s1 visible
+            (setq s1 (orgx-capture-shell-new :file f1 :headline "Tasks" :template 'task
+                                             :display 'same-window))
+            (should (= 1 (length (window-list))))
+            (should (eq s1 (window-buffer (selected-window))))
+            (setq s2 (orgx-capture-shell-new :file f2 :headline "Notes" :template 'note))
+            (should (= 2 (length (window-list))))
+            (should (get-buffer-window s1))
+            (should (get-buffer-window s2))
+            (should-not (eq (get-buffer-window s1) (get-buffer-window s2)))
+            (should (eq s2 (window-buffer (selected-window)))))
+        (orgx-capture-shell-test--cleanup-shell s1)
+        (orgx-capture-shell-test--cleanup-shell s2)
+        (dolist (f (list f1 f2))
+          (when-let* ((b (get-file-buffer f)))
+            (with-current-buffer b (set-buffer-modified-p nil))
+            (kill-buffer b))
+          (when (file-exists-p f) (delete-file f)))))))
+
+(ert-deftest orgx-capture-shell-switch-acr-test ()
+  "`orgx-capture-shell-switch' lists live shells via ACR and switches cleanly."
+  (let ((f1 (make-temp-file "orgx-sw-1-" nil ".org" "* Tasks\n"))
+        (f2 (make-temp-file "orgx-sw-2-" nil ".org" "* Journal\n"))
+        (orgx-capture-shell-buffer-name "*test-multi-sw*")
+        (orgx-capture-shell-window-rule nil)
+        (orgx-capture-shell-enable-flyspell nil)
+        (orgx-capture-shell-enable-corfu nil)
+        (orgx-capture-shell-sync-target-on-template nil)
+        s1 s2 captured-table)
+    (cl-letf (((symbol-function 'orgx-capture-shell--buffers) (lambda () nil)))
+      (should-error (call-interactively #'orgx-capture-shell-switch) :type 'user-error))
+    (save-window-excursion
+      (delete-other-windows)
+      (unwind-protect
+          (progn
+            (setq s1 (orgx-capture-shell-new :file f1 :headline "Tasks" :template 'task))
+            (setq s2 (orgx-capture-shell-new :file f2 :headline "Journal" :template 'journal))
+            (delete-other-windows)
+            (switch-to-buffer s2)
+            (cl-letf (((symbol-function 'annotated-completing-read)
+                       (lambda (table &rest _)
+                         (setq captured-table table)
+                         (buffer-name s1))))
+              (call-interactively #'orgx-capture-shell-switch))
+            (should (eq s1 (window-buffer (selected-window))))
+            (let ((ann (cdr (assoc (buffer-name s1) captured-table))))
+              (should (string-match-p (regexp-quote (file-name-nondirectory f1)) ann))
+              (should (string-match-p "Tasks" ann))
+              (should (string-match-p "task" ann))))
+        (orgx-capture-shell-test--cleanup-shell s1)
+        (orgx-capture-shell-test--cleanup-shell s2)
+        (dolist (f (list f1 f2))
+          (when-let* ((b (get-file-buffer f)))
+            (with-current-buffer b (set-buffer-modified-p nil))
+            (kill-buffer b))
+          (when (file-exists-p f) (delete-file f)))))))
+
+(ert-deftest orgx-capture-shell-multi-slash-and-bindings-test ()
+  "Verify /new, /switch, keybindings, and unique transient keys."
+  (let ((f1 (make-temp-file "orgx-msl-1-" nil ".org" "* Tasks\n"))
+        (f2 (make-temp-file "orgx-msl-2-" nil ".org" "* Notes\n"))
+        (orgx-capture-shell-buffer-name "*test-multi-slash*")
+        (orgx-capture-shell-window-rule nil)
+        (orgx-capture-shell-enable-flyspell nil)
+        (orgx-capture-shell-enable-corfu nil)
+        s1 s2)
+    (save-window-excursion
+      (delete-other-windows)
+      (unwind-protect
+          (progn
+            (setq s1 (orgx-capture-shell-new :file f1 :headline "Tasks" :template 'task))
+            (with-current-buffer s1
+              (orgx-capture-shell-input-sender
+               (get-buffer-process s1) (format "/new %s:Notes" f2)))
+            (setq s2 (seq-find (lambda (b) (not (eq b s1))) (orgx-capture-shell--buffers)))
+            (should (buffer-live-p s2))
+            (with-current-buffer s2
+              (should (file-equal-p f2 orgx-capture-shell-current-file))
+              (should (equal "Notes" orgx-capture-shell-current-headline)))
+            (with-current-buffer s1
+              (should (string-match-p (regexp-quote (file-name-nondirectory f1))
+                                      (buffer-substring-no-properties (point-min) (point-max)))))
+            ;; Keybindings and transient suffixes
+            (should (eq #'orgx-capture-shell-new
+                        (keymap-lookup orgx-capture-shell-mode-map "C-c n")))
+            (should (eq #'orgx-capture-shell-switch
+                        (keymap-lookup orgx-capture-shell-mode-map "C-c b")))
+            (should (eq #'orgx-capture-shell-switch
+                        (keymap-lookup orgx-capture-shell-mode-map "C-c C-b")))
+            (should (transient-get-suffix 'orgx-capture-shell-transient "n"))
+            (should (transient-get-suffix 'orgx-capture-shell-transient "b")))
+        (orgx-capture-shell-test--cleanup-shell s1)
+        (orgx-capture-shell-test--cleanup-shell s2)
+        (dolist (f (list f1 f2))
+          (when-let* ((b (get-file-buffer f)))
+            (with-current-buffer b (set-buffer-modified-p nil))
+            (kill-buffer b))
+          (when (file-exists-p f) (delete-file f)))))))
 
 (provide 'orgx-capture-shell-test)
 ;;; orgx-capture-shell-test.el ends here

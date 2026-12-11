@@ -184,7 +184,8 @@ or `orgx-capture-shell-command-menu'."
   :group 'orgx-capture-shell)
 
 (defvar orgx-capture-shell-undo-ring nil
-  "Global list of recently captured items: ((FILE POSITION TEXT)...).")
+  "List of recently captured items: ((FILE POSITION TEXT MARKER)...).
+Buffer-local in `orgx-capture-shell-mode' buffers.")
 
 ;;; Target resolution cascade
 
@@ -232,24 +233,46 @@ If KEEP-HEADLINE is non-nil and HEADLINE is nil, keep the existing headline."
       (when (and dir (file-directory-p dir))
         (setq default-directory (file-name-as-directory dir))))))
 
-(defvar orgx-capture-shell--buffer nil
-  "The current capture shell buffer, or nil if it has been killed.")
+(defun orgx-capture-shell--buffers ()
+  "Return all live `orgx-capture-shell-mode' buffers in MRU order."
+  (seq-filter (lambda (buf)
+                (and (not (string-prefix-p " " (buffer-name buf)))
+                     (with-current-buffer buf
+                       (derived-mode-p 'orgx-capture-shell-mode))))
+              (buffer-list)))
 
 (defun orgx-capture-shell--find-buffer ()
-  "Return the existing capture shell buffer, if any."
-  (when (buffer-live-p orgx-capture-shell--buffer)
-    orgx-capture-shell--buffer))
+  "Return the active capture shell buffer, if any.
+Prefers the current buffer when it is a capture shell, then an
+already-visible capture shell buffer, then the most recent live shell."
+  (if (derived-mode-p 'orgx-capture-shell-mode)
+      (current-buffer)
+    (let ((shells (orgx-capture-shell--buffers)))
+      (or (seq-find #'get-buffer-window shells)
+          (seq-find (lambda (buf) (get-buffer-window buf t)) shells)
+          (car shells)))))
+
+(defun orgx-capture-shell--buffer-display-name ()
+  "Return a descriptive buffer name for the current capture shell."
+  (let ((file-part (if orgx-capture-shell-current-file
+                       (file-name-nondirectory orgx-capture-shell-current-file)
+                     "none"))
+        (tpl-part (if (symbolp orgx-capture-shell-current-template)
+                      (symbol-name orgx-capture-shell-current-template)
+                    orgx-capture-shell-current-template))
+        (hl orgx-capture-shell-current-headline))
+    (format "%s [%s · %s]%s"
+            orgx-capture-shell-buffer-name
+            file-part
+            tpl-part
+            (if (and hl (not (string-empty-p hl)))
+                (format " (%s)" hl)
+              ""))))
 
 (defun orgx-capture-shell--rename-buffer ()
   "Update the shell buffer name to show its current target and template."
   (when (derived-mode-p 'orgx-capture-shell-mode)
-    (rename-buffer
-     (format "%s [%s · %s]" orgx-capture-shell-buffer-name
-             (if orgx-capture-shell-current-file
-                 (file-name-nondirectory orgx-capture-shell-current-file)
-               "none")
-             orgx-capture-shell-current-template)
-     t)))
+    (rename-buffer (orgx-capture-shell--buffer-display-name) t)))
 
 ;;; Popup window management
 
@@ -276,6 +299,48 @@ Only split when the frame has exactly two side-by-side ordinary windows."
                      'below)))
         (set-window-buffer window buffer)
         window))))
+
+(defun orgx-capture-shell--display-split (buffer _alist)
+  "Display BUFFER in a new split or non-shell window."
+  (let ((selected (selected-window))
+        (split-height-threshold 12)
+        (split-width-threshold 60))
+    (or (and (not (window-parameter selected 'window-side))
+             (when-let* ((win (or (split-window-sensibly selected)
+                                  (and (window-splittable-p selected)
+                                       (split-window selected)))))
+               (set-window-buffer win buffer)
+               win))
+        (when-let* ((other (seq-find
+                            (lambda (win)
+                              (and (not (eq win selected))
+                                   (with-current-buffer (window-buffer win)
+                                     (not (derived-mode-p 'orgx-capture-shell-mode)))))
+                            (window-list nil 'no-minibuffer))))
+          (let ((win (or (and (not (window-parameter other 'window-side))
+                              (or (split-window-sensibly other)
+                                  (and (window-splittable-p other)
+                                       (split-window other))))
+                         other)))
+            (set-window-buffer win buffer)
+            win)))))
+
+(defun orgx-capture-shell--display-buffer (buf &optional mode)
+  "Display shell buffer BUF according to MODE.
+MODE is `popup', `same-window', or `split'."
+  (pcase mode
+    ('same-window
+     (let ((display-buffer-overriding-action
+            '((display-buffer-same-window) (inhibit-same-window . nil))))
+       (pop-to-buffer buf)))
+    ('split
+     (let ((display-buffer-overriding-action
+            '((display-buffer-reuse-window
+               orgx-capture-shell--display-split
+               display-buffer-same-window)
+              (inhibit-same-window . nil))))
+       (pop-to-buffer buf)))
+    (_ (pop-to-buffer buf))))
 
 (defun orgx-capture-shell-register-window-rule ()
   "Register the 15-line bottom popup rule in `display-buffer-alist'."
@@ -683,8 +748,9 @@ Must be called with the buffer widened."
 HEADLINE may be a nested outline path.  When DATETREE is non-nil,
 file into today's date tree under HEADLINE.  Headings in ENTRY-TEXT
 are re-leveled to be children of the target.  Returns a record
-\(FILE MARKER-POS ENTRY-TEXT) for the undo ring."
-  (let* ((expanded (expand-file-name file))
+\(FILE POS TEXT MARKER) for the calling buffer's undo ring."
+  (let* ((origin (current-buffer))
+         (expanded (expand-file-name file))
          (dir (file-name-directory expanded)))
     (when (and dir (not (file-directory-p dir)))
       (make-directory dir t))
@@ -703,10 +769,11 @@ are re-leveled to be children of the target.  Returns a record
                           (insert text "\n")
                           (save-buffer)
                           (list expanded pos text (copy-marker pos t))))))))
-          (push rec orgx-capture-shell-undo-ring)
-          (when (> (length orgx-capture-shell-undo-ring) orgx-capture-shell-undo-ring-max)
-            (setq orgx-capture-shell-undo-ring
-                  (seq-take orgx-capture-shell-undo-ring orgx-capture-shell-undo-ring-max)))
+          (with-current-buffer origin
+            (push rec orgx-capture-shell-undo-ring)
+            (when (> (length orgx-capture-shell-undo-ring) orgx-capture-shell-undo-ring-max)
+              (setq orgx-capture-shell-undo-ring
+                    (seq-take orgx-capture-shell-undo-ring orgx-capture-shell-undo-ring-max))))
           rec)))))
 
 (defun orgx-capture-shell--buffer-headline-paths ()
@@ -972,7 +1039,9 @@ Returns a message string."
         (origin orgx-capture-shell--form-origin))
     (unwind-protect
         (condition-case err
-            (message "%s" (orgx-capture-shell--form-commit orgx-capture-shell--form))
+            (message "%s"
+                     (with-current-buffer (if (buffer-live-p origin) origin (current-buffer))
+                       (orgx-capture-shell--form-commit orgx-capture-shell--form)))
           (error
            (setq orgx-capture-shell--status 'error)
            (message "%s" (error-message-string err))))
@@ -1053,23 +1122,24 @@ Returns a message string."
 (defun orgx-capture-shell--recent-list ()
   "Return the recent captures as clickable buttons.
 Multi-line entries display only their first line with an ellipsis."
-  (with-temp-buffer
-    (seq-do
-     (lambda (record)
-       (let* ((raw-text (string-trim (nth 2 record)))
-              (first-line (car (split-string raw-text "\n" t)))
-              (display-text (if (string-match-p "\n" raw-text)
-                                (format "%s..." first-line)
-                              first-line)))
-         (insert "- ")
-         (insert-text-button
-          (format "[%s] %s" (file-name-nondirectory (nth 0 record))
-                  display-text)
-          'action #'orgx-capture-shell--visit-recent
-          'follow-link t 'orgx-capture-record record)
-         (insert "\n")))
-     orgx-capture-shell-undo-ring)
-    (string-trim-right (buffer-string))))
+  (let ((ring orgx-capture-shell-undo-ring))
+    (with-temp-buffer
+      (seq-do
+       (lambda (record)
+         (let* ((raw-text (string-trim (nth 2 record)))
+                (first-line (car (split-string raw-text "\n" t)))
+                (display-text (if (string-match-p "\n" raw-text)
+                                  (format "%s..." first-line)
+                                first-line)))
+           (insert "- ")
+           (insert-text-button
+            (format "[%s] %s" (file-name-nondirectory (nth 0 record))
+                    display-text)
+            'action #'orgx-capture-shell--visit-recent
+            'follow-link t 'orgx-capture-record record)
+           (insert "\n")))
+       ring)
+      (string-trim-right (buffer-string)))))
 
 ;;; Slash command dispatcher
 
@@ -1096,6 +1166,26 @@ STATUS is `ready', `success', or `error'; it defaults to `ready'."
                 'front-sticky '(read-only)
                 'rear-nonsticky '(read-only face))))
 
+(defun orgx-capture-shell--parse-target-spec (args)
+  "Parse target spec ARGS of the form `FILE[:HEADLINE]'.
+Returns a plist (:error MSG) or (:file EXP :has-headline BOOL :headline H)."
+  (let* ((colon (string-search ":" args))
+         (f (string-trim (if colon (substring args 0 colon) args)))
+         (h (and colon (string-trim (substring args (1+ colon)))))
+         (exp (and (not (string-empty-p f)) (expand-file-name f))))
+    (cond
+     ((string-empty-p f)
+      '(:error "Error: Target file cannot be empty"))
+     ((not (file-exists-p exp))
+      `(:error ,(format "Error: Target file does not exist: %s" f)))
+     ((file-directory-p exp)
+      `(:error ,(format "Error: Target cannot be a directory: %s" f)))
+     ((not (string-suffix-p ".org" exp))
+      `(:error ,(format "Error: Target file must be an Org file (.org): %s" f)))
+     (t
+      (list :file exp :has-headline (and colon t)
+            :headline (and h (not (string-empty-p h)) h))))))
+
 (defun orgx-capture-shell--execute-slash-command (cmd-line)
   "Execute a slash command CMD-LINE (e.g. \"/target foo.org:Tasks\")."
   (if orgx-capture-shell-hide-slash-commands
@@ -1111,34 +1201,54 @@ STATUS is `ready', `success', or `error'; it defaults to `ready'."
            (format "Current target: %s [%s]"
                    (or orgx-capture-shell-current-file "none")
                    (or orgx-capture-shell-current-headline "none"))
-         (let* ((colon (string-search ":" args))
-                (f (string-trim (if colon (substring args 0 colon) args)))
-                (h (and colon (string-trim (substring args (1+ colon)))))
-                (exp (expand-file-name f)))
-           (cond
-            ((string-empty-p f)
-             (when orgx-capture-shell--status (setq orgx-capture-shell--status 'error))
-             "Error: Target file cannot be empty")
-            ((not (file-exists-p exp))
-             (when orgx-capture-shell--status (setq orgx-capture-shell--status 'error))
-             (format "Error: Target file does not exist: %s" f))
-            ((file-directory-p exp)
-             (when orgx-capture-shell--status (setq orgx-capture-shell--status 'error))
-             (format "Error: Target cannot be a directory: %s" f))
-            ((not (string-suffix-p ".org" exp))
-             (when orgx-capture-shell--status (setq orgx-capture-shell--status 'error))
-             (format "Error: Target file must be an Org file (.org): %s" f))
-            (t
-             (let ((headline
-                    (if colon
-                        (and h (not (string-empty-p h)) h)
-                      (if-let* ((tpl (orgx-capture-shell--find-template-for-file exp)))
-                          (orgx-capture-shell--target-headline (nth 3 tpl))
-                        orgx-capture-shell-current-headline))))
-               (orgx-capture-shell--set-target exp headline))
-             (format "Target set to %s [%s]"
-                     (file-name-nondirectory orgx-capture-shell-current-file)
-                     (or orgx-capture-shell-current-headline "none")))))))
+         (let ((spec (orgx-capture-shell--parse-target-spec args)))
+           (if-let* ((err (plist-get spec :error)))
+               (progn
+                 (when orgx-capture-shell--status
+                   (setq orgx-capture-shell--status 'error))
+                 err)
+             (let* ((exp (plist-get spec :file))
+                    (headline
+                     (if (plist-get spec :has-headline)
+                         (plist-get spec :headline)
+                       (if-let* ((tpl (orgx-capture-shell--find-template-for-file exp)))
+                           (orgx-capture-shell--target-headline (nth 3 tpl))
+                         orgx-capture-shell-current-headline))))
+               (orgx-capture-shell--set-target exp headline)
+               (format "Target set to %s [%s]"
+                       (file-name-nondirectory orgx-capture-shell-current-file)
+                       (or orgx-capture-shell-current-headline "none")))))))
+      ("new"
+       (if (string-empty-p (string-trim args))
+           (let ((buf (orgx-capture-shell-new)))
+             (format "Opened new capture shell: %s" (buffer-name buf)))
+         (let ((spec (orgx-capture-shell--parse-target-spec args)))
+           (if-let* ((err (plist-get spec :error)))
+               (progn
+                 (when orgx-capture-shell--status
+                   (setq orgx-capture-shell--status 'error))
+                 err)
+             (let ((buf (orgx-capture-shell-new
+                         :file (plist-get spec :file)
+                         :headline (if (plist-get spec :has-headline)
+                                       (or (plist-get spec :headline) "")
+                                     nil))))
+               (format "Opened new capture shell: %s" (buffer-name buf)))))))
+      ((or "switch" "shells")
+       (let ((trimmed (string-trim args)))
+         (if (string-empty-p trimmed)
+             (let ((buf (call-interactively #'orgx-capture-shell-switch)))
+               (format "Switched to capture shell: %s" (buffer-name buf)))
+           (if-let* ((target (seq-find
+                              (lambda (buf)
+                                (string-search trimmed (buffer-name buf)))
+                              (orgx-capture-shell--buffers))))
+               (progn
+                 (orgx-capture-shell-switch target)
+                 (format "Switched to capture shell: %s" (buffer-name target)))
+             (when orgx-capture-shell--status
+               (setq orgx-capture-shell--status 'error))
+             (format "No capture shell matching: %s" trimmed)))))
       ((or "template" "tpl")
        (let ((trimmed (string-trim args)))
          (if (string-empty-p trimmed)
@@ -1184,6 +1294,8 @@ STATUS is `ready', `success', or `error'; it defaults to `ready'."
                   '("Available slash commands:"
                     "  /target [file[:headline]]  - Switch capture target file and headline"
                     "  /template [task|note|journal|plain] - Switch capture formatting template"
+                    "  /new [file[:headline]]     - Open a new independent capture shell"
+                    "  /switch [name], /shells   - Switch between open capture shells"
                     "  /form [title]             - Capture via a form (also: end a line with the form trigger, or C-RET)"
                     "  /denote                   - Pick a denote note as capture target"
                     "  /undo                     - Undo the most recently captured item"
@@ -1232,7 +1344,8 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
          ('bold 'bold)
          ('italic 'italic)
          ('dim 'shadow)))))
-  (let* ((trimmed (string-trim input))
+  (let* ((shell-buf (process-buffer proc))
+         (trimmed (string-trim input))
          (force orgx-capture-shell--force-form)
          (orgx-capture-shell--status 'ready)
          (previous-form orgx-capture-shell--form)
@@ -1264,13 +1377,15 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
             (error
              (setq orgx-capture-shell--status 'error)
              (error-message-string err)))))
-    (orgx-capture-shell--rename-buffer)
-    (when (and msg (not (string-empty-p msg)))
-      (comint-output-filter proc (concat msg "\n")))
-    (comint-output-filter proc (orgx-capture-shell--prompt-string orgx-capture-shell--status))
-    (when (and (eq orgx-capture-shell--form-origin (current-buffer))
-               (not (eq previous-form orgx-capture-shell--form)))
-      (setq orgx-capture-shell--form-prompt-marker (copy-marker (process-mark proc))))))
+    (when (buffer-live-p shell-buf)
+      (with-current-buffer shell-buf
+        (orgx-capture-shell--rename-buffer)
+        (when (and msg (not (string-empty-p msg)))
+          (comint-output-filter proc (concat msg "\n")))
+        (comint-output-filter proc (orgx-capture-shell--prompt-string orgx-capture-shell--status))
+        (when (and (eq orgx-capture-shell--form-origin (current-buffer))
+                   (not (eq previous-form orgx-capture-shell--form)))
+          (setq orgx-capture-shell--form-prompt-marker (copy-marker (process-mark proc))))))))
 
 (defun orgx-capture-shell-send-form ()
   "Send the current input to the capture form, regardless of the trigger."
@@ -1281,7 +1396,8 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
 ;;; Completion at point
 
 (defconst orgx-capture-shell-commands
-  '("/target" "/template" "/form" "/denote" "/undo" "/recent" "/list" "/clear" "/help")
+  '("/target" "/template" "/new" "/switch" "/shells"
+    "/form" "/denote" "/undo" "/recent" "/list" "/clear" "/help")
   "List of recognized slash commands in `orgx-capture-shell'.")
 
 (defun orgx-capture-shell--input-start ()
@@ -1294,7 +1410,8 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
 
 (defun orgx-capture-shell-completion-at-point ()
   "Completion at point function for `orgx-capture-shell' slash commands.
-Completes command names, `/template' names, and `/target' files and headlines."
+Completes command names, `/template' names, `/switch' shells, and
+`/target' or `/new' files and headlines."
   (unless orgx-capture-shell-hide-slash-commands
     (let* ((start (orgx-capture-shell--input-start))
            (line (buffer-substring-no-properties start (point))))
@@ -1305,7 +1422,11 @@ Completes command names, `/template' names, and `/target' files and headlines."
         (list (+ start (match-beginning 1)) (point)
               (orgx-capture-shell--template-keys)
               :exclusive 'no))
-       ((string-match "\\`/\\(?:target\\|t\\)[ \t]+\\(.*\\)\\'" line)
+       ((string-match "\\`/\\(?:switch\\|shells\\)[ \t]+\\(.*\\)\\'" line)
+        (list (+ start (match-beginning 1)) (point)
+              (mapcar #'buffer-name (orgx-capture-shell--buffers))
+              :exclusive 'no))
+       ((string-match "\\`/\\(?:target\\|t\\|new\\)[ \t]+\\(.*\\)\\'" line)
         (let* ((arg (match-string 1 line))
                (arg-start (+ start (match-beginning 1)))
                (colon (string-search ":" arg)))
@@ -1425,6 +1546,8 @@ Completes command names, `/template' names, and `/target' files and headlines."
   (interactive)
   (let* ((actions
           '(("Transient Menu"  . ("Open full interactive transient menu" . transient))
+            ("New Shell"       . ("Open a new independent capture shell" . new))
+            ("Switch Shell"    . ("Switch to another open capture shell" . switch))
             ("Set Target File" . ("Select target Org file and headline" . target))
             ("Set Template"    . ("Select capture template type" . template))
             ("Set Denote"      . ("Pick a denote note as capture target" . denote))
@@ -1441,6 +1564,8 @@ Completes command names, `/template' names, and `/target' files and headlines."
       ('transient
        (with-suppressed-warnings ((interactive-only orgx-capture-shell-transient))
          (orgx-capture-shell-transient)))
+      ('new (call-interactively #'orgx-capture-shell-new))
+      ('switch (call-interactively #'orgx-capture-shell-switch))
       ('target (call-interactively #'orgx-capture-shell-set-target-file))
       ('template (call-interactively #'orgx-capture-shell-set-template))
       ('denote (call-interactively #'orgx-capture-shell-set-denote-target))
@@ -1469,6 +1594,9 @@ Only triggers command menu when point is at prompt start."
   "C-c C-c" #'comint-send-input
   "C-c C-o" #'orgx-capture-shell-command-menu
   "C-c C-r" #'orgx-capture-shell-restart
+  "C-c C-b" #'orgx-capture-shell-switch
+  "C-c b"   #'orgx-capture-shell-switch
+  "C-c n"   #'orgx-capture-shell-new
   "C-c m"   #'orgx-capture-shell-transient
   "C-j" #'newline
   "C-<return>" #'orgx-capture-shell-send-form
@@ -1501,6 +1629,7 @@ Ignores prompts, slash commands, and short syntax."
   (setq-local comint-prompt-read-only t)
   (setq-local comint-input-sender #'orgx-capture-shell-input-sender)
   (setq-local fill-column 80)
+  (setq-local orgx-capture-shell-undo-ring nil)
   (visual-line-mode 1)
   (add-hook 'completion-at-point-functions #'orgx-capture-shell-org-completion-at-point nil t)
   (add-hook 'completion-at-point-functions #'orgx-capture-shell-completion-at-point nil t)
@@ -1571,44 +1700,141 @@ Ignores prompts, slash commands, and short syntax."
         (set-marker (process-mark process) (point-max))
         (comint-output-filter process (orgx-capture-shell--prompt-string))))))
 
+(cl-defun orgx-capture-shell--init-buffer (buf &key file headline template)
+  "Initialize capture shell buffer BUF with optional FILE, HEADLINE, TEMPLATE."
+  (with-current-buffer buf
+    (unless (derived-mode-p 'orgx-capture-shell-mode)
+      (orgx-capture-shell-mode))
+    (when template
+      (let ((orgx-capture-shell-sync-target-on-template
+             (and orgx-capture-shell-sync-target-on-template
+                  (not file) (not headline))))
+        (orgx-capture-shell-set-template template)))
+    (when (or file headline)
+      (let ((resolved-hl
+             (or headline
+                 (when file
+                   (when-let* ((tpl (orgx-capture-shell--find-template-for-file
+                                     (expand-file-name file))))
+                     (orgx-capture-shell--target-headline (nth 3 tpl))))
+                 orgx-capture-shell-current-headline)))
+        (orgx-capture-shell--set-target
+         (or file orgx-capture-shell-current-file) resolved-hl)))
+    (if (and (not (comint-check-proc buf))
+             orgx-capture-shell--saved-input-marker)
+        (orgx-capture-shell-restart)
+      (orgx-capture-shell--ensure-process buf))
+    (orgx-capture-shell--rename-buffer)
+    (goto-char (point-max))
+    (when (= (point-min) (point-max))
+      (comint-output-filter
+       (get-buffer-process buf)
+       (concat (when orgx-capture-shell-show-welcome
+                 "Orgx Capture Shell (type /help for commands)\n")
+               (orgx-capture-shell--prompt-string))))))
+
 ;;;###autoload
-(defun orgx-capture-shell ()
-  "Start or switch to the `orgx-capture-shell' REPL."
+(defun orgx-capture-shell (&optional buffer)
+  "Start or switch to an `orgx-capture-shell' REPL.
+When BUFFER is non-nil, initialize and display that buffer; otherwise
+reuse the active capture shell or create one."
   (interactive)
   (when orgx-capture-shell-window-rule
     (orgx-capture-shell-register-window-rule))
-  (let ((buf (or (orgx-capture-shell--find-buffer)
-                 (get-buffer-create orgx-capture-shell-buffer-name))))
-    (setq orgx-capture-shell--buffer buf)
-    (with-current-buffer buf
-      (unless (derived-mode-p 'orgx-capture-shell-mode)
-        (orgx-capture-shell-mode))
-      (if (and (not (comint-check-proc buf))
-               orgx-capture-shell--saved-input-marker)
-          (orgx-capture-shell-restart)
-        (orgx-capture-shell--ensure-process buf))
-      (orgx-capture-shell--rename-buffer)
-      (goto-char (point-max))
-      (when (= (point-min) (point-max))
-        (comint-output-filter
-         (get-buffer-process buf)
-         (concat (when orgx-capture-shell-show-welcome
-                   "Orgx Capture Shell (type /help for commands)\n")
-                 (orgx-capture-shell--prompt-string)))))
+  (let ((buf (or buffer
+                 (orgx-capture-shell--find-buffer)
+                 (generate-new-buffer orgx-capture-shell-buffer-name))))
+    (orgx-capture-shell--init-buffer buf)
     (pop-to-buffer buf)
     buf))
 
 ;;;###autoload
+(cl-defun orgx-capture-shell-new (&key file headline template display)
+  "Create and display a new independent capture shell buffer.
+Optional FILE, HEADLINE, and TEMPLATE set the new shell's initial
+context.  DISPLAY may be `same-window', `split', or `popup'; when nil,
+uses `split' if already in a capture shell and `same-window' otherwise."
+  (interactive
+   (when current-prefix-arg
+     (let* ((defaults (orgx-capture-shell--resolve-target))
+            (f (orgx-capture-shell--read-file (car defaults)))
+            (h (orgx-capture-shell--read-headline f (cdr defaults)))
+            (tpl (orgx-capture-shell--read-template 'task)))
+       (list :file f :headline h :template tpl))))
+  (let ((mode (or display
+                  (if (derived-mode-p 'orgx-capture-shell-mode)
+                      'split
+                    'same-window)))
+        (buf (generate-new-buffer orgx-capture-shell-buffer-name)))
+    (orgx-capture-shell--init-buffer
+     buf :file file :headline headline :template template)
+    (orgx-capture-shell--display-buffer buf mode)
+    buf))
+
+(defun orgx-capture-shell--buffer-annotation (buf)
+  "Return an ACR annotation string describing capture shell BUF."
+  (with-current-buffer buf
+    (let ((file-part (if orgx-capture-shell-current-file
+                         (file-name-nondirectory orgx-capture-shell-current-file)
+                       "none"))
+          (tpl-part (if (symbolp orgx-capture-shell-current-template)
+                        (symbol-name orgx-capture-shell-current-template)
+                      orgx-capture-shell-current-template))
+          (hl orgx-capture-shell-current-headline))
+      (format "%s%s [%s]"
+              file-part
+              (if (and hl (not (string-empty-p hl)))
+                  (format " / %s" hl)
+                "")
+              tpl-part))))
+
+;;;###autoload
+(defun orgx-capture-shell-switch (&optional buffer)
+  "Switch to a live `orgx-capture-shell-mode' BUFFER.
+When called interactively, select from live shells via
+`annotated-completing-read'."
+  (interactive
+   (let ((shells (orgx-capture-shell--buffers)))
+     (unless shells
+       (user-error "No active capture shell buffers"))
+     (let* ((table (seq-map (lambda (buf)
+                              (cons (buffer-name buf)
+                                    (orgx-capture-shell--buffer-annotation buf)))
+                            shells))
+            (choice (annotated-completing-read
+                     table
+                     :prompt "Capture shell: "
+                     :category 'buffer
+                     :require-match t)))
+       (list (get-buffer choice)))))
+  (unless (and (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (derived-mode-p 'orgx-capture-shell-mode)))
+    (user-error "Not a live capture shell buffer: %S" buffer))
+  (if (get-buffer-window buffer t)
+      (pop-to-buffer buffer)
+    (orgx-capture-shell--display-buffer buffer 'same-window))
+  buffer)
+
+;;;###autoload
 (defun orgx-capture-shell-toggle ()
   "Toggle visibility of the `orgx-capture-shell' popup window.
-If the shell window is visible and active, hide it and return to the previous
-window.  If it is hidden or not active, display it in the bottom popup window."
+If the current buffer is a capture shell, hide its window (or bury it
+if it is the sole window).  Otherwise display the visible or most
+recent shell, or start a new one."
   (interactive)
-  (let* ((buf (orgx-capture-shell--find-buffer))
-         (win (and buf (get-buffer-window buf))))
-    (if (and win (eq win (selected-window)))
-        (delete-window win)
-      (orgx-capture-shell))))
+  (if (derived-mode-p 'orgx-capture-shell-mode)
+      (let ((win (get-buffer-window (current-buffer))))
+        (if (and win (window-deletable-p win))
+            (delete-window win)
+          (bury-buffer)))
+    (let* ((buf (orgx-capture-shell--find-buffer))
+           (win (and buf (get-buffer-window buf))))
+      (if (and win (eq win (selected-window)))
+          (if (window-deletable-p win)
+              (delete-window win)
+            (bury-buffer))
+        (orgx-capture-shell)))))
 
 
 ;;; Interactive Modality Commands & Transient Menu
@@ -1730,15 +1956,20 @@ When TEMPLATE specifies a target file in `org-capture-templates' and
 
 ;;;###autoload (autoload 'orgx-capture-shell-transient "orgx-capture-shell" nil t)
 (defun orgx-capture-shell-undo-command ()
-  "Undo the last capture performed in the shell."
+  "Undo the last capture performed in the active shell."
   (interactive)
-  (message "%s" (orgx-capture-shell--undo-last)))
+  (let ((buf (orgx-capture-shell--find-buffer)))
+    (message "%s" (if buf
+                      (with-current-buffer buf (orgx-capture-shell--undo-last))
+                    (orgx-capture-shell--undo-last)))))
 
 (defun orgx-capture-shell-visit-target-command ()
   "Visit the current capture target file in a buffer."
   (interactive)
-  (when orgx-capture-shell-current-file
-    (find-file orgx-capture-shell-current-file)))
+  (when-let* ((file (or orgx-capture-shell-current-file
+                        (when-let* ((buf (orgx-capture-shell--find-buffer)))
+                          (buffer-local-value 'orgx-capture-shell-current-file buf)))))
+    (find-file file)))
 
 ;;;###autoload
 (defun orgx-capture-shell-execute-command ()
@@ -1757,6 +1988,8 @@ When TEMPLATE specifies a target file in `org-capture-templates' and
    ["Actions"
     ("s" "Launch / Focus Shell" orgx-capture-shell)
     ("t" "Toggle Popup Window" orgx-capture-shell-toggle)
+    ("n" "New Capture Shell" orgx-capture-shell-new)
+    ("b" "Switch Capture Shell" orgx-capture-shell-switch)
     ("F" "Capture Form" orgx-capture-shell-form)
     ("u" "Undo Last Capture" orgx-capture-shell-undo-command)
     ("r" "Restart Helper" orgx-capture-shell-restart)
