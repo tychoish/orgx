@@ -308,27 +308,50 @@ of the current entry contains a link, returns the first link found."
            ((string-match org-link-any-re line)
             (match-string-no-properties 0 line)))))))
 
+(defun orgx--same-window-display-action (buffer alist)
+  "Display BUFFER in the selected window unless it is a link-selection popup.
+ALIST is passed to `display-buffer-same-window'."
+  (unless (equal (buffer-name buffer) "*Select Link*")
+    (display-buffer-same-window buffer alist)))
+
+(defun orgx--call-in-current-window (fn &rest args)
+  "Call FN with ARGS so Org links and buffers open in the current window."
+  (let ((org-link-frame-setup
+         (cons '(file . find-file)
+               (seq-remove (lambda (entry) (eq (car entry) 'file))
+                           org-link-frame-setup)))
+        (display-buffer-overriding-action
+         '((orgx--same-window-display-action) (inhibit-same-window . nil))))
+    (apply fn args)))
+
+(defun orgx--ad-org-agenda-open-link (orig-fun &rest args)
+  "Follow links from an agenda buffer in the current window.
+ORIG-FUN is `org-agenda-open-link', called with ARGS."
+  (apply #'orgx--call-in-current-window orig-fun args))
+
 (defun orgx--ad-org-agenda-switch-to (orig-fun &rest args)
   "Follow link in current agenda entry when present, unless given a prefix arg.
 When called with a prefix argument (e.g. \\[universal-argument]), or when
 the current entry contains no link, call ORIG-FUN with ARGS to switch to
-the underlying Org heading."
+the underlying Org heading.  Targets open in the current window."
   (interactive "P")
   (if (and (derived-mode-p 'org-agenda-mode)
            (not current-prefix-arg)
            (orgx-agenda-entry-link))
-      (org-link-open-from-string (orgx-agenda-entry-link))
-    (apply orig-fun args)))
+      (orgx--call-in-current-window
+       #'org-link-open-from-string (orgx-agenda-entry-link))
+    (apply #'orgx--call-in-current-window orig-fun args)))
 
 (defun orgx--ad-org-agenda-goto-mouse (orig-fun event)
   "Follow link at mouse click when present in an agenda buffer.
-Otherwise call ORIG-FUN with EVENT."
+Otherwise call ORIG-FUN with EVENT.  Targets open in the current window."
   (interactive "e")
   (mouse-set-point event)
   (if (and (derived-mode-p 'org-agenda-mode)
            (orgx-agenda-entry-link))
-      (org-link-open-from-string (orgx-agenda-entry-link))
-    (funcall orig-fun event)))
+      (orgx--call-in-current-window
+       #'org-link-open-from-string (orgx-agenda-entry-link))
+    (orgx--call-in-current-window orig-fun event)))
 
 
 ;;; Task status and archiving
@@ -1103,6 +1126,7 @@ Return t on success, or signal `user-error' describing the problem."
     (org-blank-before-new-entry . ((heading . nil) (plain-list-item . nil)))
     (org-refile-targets . ((org-agenda-files :maxlevel . 4)))
     (org-agenda-sticky . t)
+    (org-agenda-window-setup . current-window)
     (org-agenda-include-diary . nil)
     (org-agenda-block-separator . nil)
     (org-agenda-columns-add-appointments-to-effort-sum . t)
@@ -1200,6 +1224,7 @@ Denote integrations are picked up on the next capture."
   (advice-add 'toc-org-insert-toc :around #'orgx--toc-bind-priorities)
   (advice-add 'toc-org-hrefify-gh :around #'orgx--toc-hrefify-priority)
   (advice-add 'org-agenda-redo :around #'orgx--ad-org-agenda-redo)
+  (advice-add 'org-agenda-open-link :around #'orgx--ad-org-agenda-open-link)
   (advice-add 'org-agenda-switch-to :around #'orgx--ad-org-agenda-switch-to)
   (advice-add 'org-agenda-goto-mouse :around #'orgx--ad-org-agenda-goto-mouse)
   (advice-add 'org-link-open-as-file :around #'orgx-link-github-line-support)
@@ -1221,6 +1246,7 @@ Denote integrations are picked up on the next capture."
   (advice-remove 'toc-org-insert-toc #'orgx--toc-bind-priorities)
   (advice-remove 'toc-org-hrefify-gh #'orgx--toc-hrefify-priority)
   (advice-remove 'org-agenda-redo #'orgx--ad-org-agenda-redo)
+  (advice-remove 'org-agenda-open-link #'orgx--ad-org-agenda-open-link)
   (advice-remove 'org-agenda-switch-to #'orgx--ad-org-agenda-switch-to)
   (advice-remove 'org-agenda-goto-mouse #'orgx--ad-org-agenda-goto-mouse)
   (advice-remove 'org-link-open-as-file #'orgx-link-github-line-support)

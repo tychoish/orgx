@@ -471,16 +471,19 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
 (ert-deftest orgx-global-mode-revert-settings-test ()
   "Test that disabling orgx-global-mode reverts managed settings."
   (let ((org-agenda-sticky nil)
+        (org-agenda-window-setup 'reorganize-frame)
         (org-agenda-default-appointment-duration 30)
         (org-refile-targets nil)
         (orgx--setup-done nil)
         (orgx-global--saved-settings nil))
     (orgx-global-mode 1)
     (should (eq org-agenda-sticky t))
+    (should (eq org-agenda-window-setup 'current-window))
     (should (= org-agenda-default-appointment-duration 60))
     (should (equal org-refile-targets '((org-agenda-files :maxlevel . 4))))
     (orgx-global-mode -1)
     (should (eq org-agenda-sticky nil))
+    (should (eq org-agenda-window-setup 'reorganize-frame))
     (should (= org-agenda-default-appointment-duration 30))
     (should (null org-refile-targets))))
 
@@ -1219,6 +1222,159 @@ and switches to the one selected via `annotated-completing-read'."
         (kill-buffer agenda-buf))
       (when (file-exists-p file)
         (delete-file file)))))
+
+(ert-deftest orgx-agenda-open-link-advice-registered-test ()
+  "Advice for `org-agenda-open-link' toggles with `orgx--enable-advice'."
+  (orgx--enable-advice)
+  (unwind-protect
+      (should (advice-member-p #'orgx--ad-org-agenda-open-link 'org-agenda-open-link))
+    (orgx--disable-advice))
+  (should-not (advice-member-p #'orgx--ad-org-agenda-open-link 'org-agenda-open-link)))
+
+(ert-deftest orgx-call-in-current-window-frame-setup-test ()
+  "Helper binds `(file . find-file)' while preserving other frame entries."
+  (let ((org-link-frame-setup '((gnus . org-gnus-no-new-news)
+                                (file . find-file-other-window)
+                                (wl . wl-other-frame)))
+        (captured nil)
+        (popup-buf (get-buffer-create "*Select Link*"))
+        (other-buf (get-buffer-create "*orgx-same-win-test*")))
+    (unwind-protect
+        (progn
+          (orgx--call-in-current-window
+           (lambda ()
+             (setq captured org-link-frame-setup)
+             (should-not (orgx--same-window-display-action popup-buf nil))
+             (should (windowp (orgx--same-window-display-action other-buf nil)))))
+          (should (eq (alist-get 'file captured) #'find-file))
+          (should (eq (alist-get 'gnus captured) #'org-gnus-no-new-news))
+          (should (eq (alist-get 'wl captured) #'wl-other-frame))
+          (should (eq (alist-get 'file org-link-frame-setup)
+                      #'find-file-other-window)))
+      (when (buffer-live-p popup-buf) (kill-buffer popup-buf))
+      (when (buffer-live-p other-buf) (kill-buffer other-buf)))))
+
+(ert-deftest orgx-agenda-open-link-current-window-test ()
+  "`org-agenda-open-link' opens file and internal links in the current window."
+  (let ((src-file (make-temp-file "orgx-ag-src-" nil ".org"))
+        (ext-file (make-temp-file "orgx-ag-ext-" nil ".org"))
+        (other-buf (get-buffer-create "*orgx-other-pane*"))
+        agenda-buf)
+    (unwind-protect
+        (progn
+          (with-temp-file src-file
+            (insert (format "* TODO [[file:%s][External Target]]\n* TODO [[*Internal Target][Internal Link]]\n* Internal Target\n"
+                            ext-file)))
+          (with-temp-file ext-file
+            (insert "* External Heading\n"))
+          (orgx--enable-advice)
+          (let ((org-agenda-files (list src-file))
+                (org-agenda-window-setup 'current-window))
+            (delete-other-windows)
+            (let ((w-main (selected-window))
+                  (w-side (split-window-right)))
+              (set-window-buffer w-side other-buf)
+              (select-window w-main)
+              (org-todo-list)
+              (setq agenda-buf (get-buffer org-agenda-buffer-name))
+              (should (eq (selected-window) w-main))
+              (should (eq (window-buffer w-main) agenda-buf))
+              (should (eq (window-buffer w-side) other-buf))
+              (with-current-buffer agenda-buf
+                (goto-char (point-min))
+                (search-forward "External Target")
+                (beginning-of-line)
+                (call-interactively #'org-agenda-open-link))
+              (should (= 2 (length (window-list))))
+              (should (eq (selected-window) w-main))
+              (should (file-equal-p ext-file
+                                    (buffer-file-name (window-buffer w-main))))
+              (should (eq (window-buffer w-side) other-buf))
+              (set-window-buffer w-main agenda-buf)
+              (select-window w-main)
+              (with-current-buffer agenda-buf
+                (goto-char (point-min))
+                (search-forward "Internal Link")
+                (beginning-of-line)
+                (call-interactively #'org-agenda-open-link))
+              (should (= 2 (length (window-list))))
+              (should (eq (selected-window) w-main))
+              (should (file-equal-p src-file
+                                    (buffer-file-name (window-buffer w-main))))
+              (should (eq (window-buffer w-side) other-buf)))))
+      (orgx--disable-advice)
+      (delete-other-windows)
+      (dolist (f (list src-file ext-file))
+        (when-let* ((b (find-buffer-visiting f))) (kill-buffer b))
+        (when (file-exists-p f) (delete-file f)))
+      (when (buffer-live-p agenda-buf) (kill-buffer agenda-buf))
+      (when (buffer-live-p other-buf) (kill-buffer other-buf)))))
+
+(ert-deftest orgx-agenda-switch-and-mouse-current-window-test ()
+  "`org-agenda-switch-to' and `org-agenda-goto-mouse' open in current window."
+  (let ((src-file (make-temp-file "orgx-ag-msrc-" nil ".org"))
+        (ext-file (make-temp-file "orgx-ag-mext-" nil ".org"))
+        (other-buf (get-buffer-create "*orgx-other-pane-2*"))
+        agenda-buf)
+    (unwind-protect
+        (progn
+          (with-temp-file src-file
+            (insert (format "* TODO [[file:%s][Linked Item]]\n* TODO Plain Item\n"
+                            ext-file)))
+          (with-temp-file ext-file
+            (insert "* External Item\n"))
+          (orgx--enable-advice)
+          (let ((org-agenda-files (list src-file))
+                (org-agenda-window-setup 'current-window))
+            (delete-other-windows)
+            (let ((w-main (selected-window))
+                  (w-side (split-window-right)))
+              (set-window-buffer w-side other-buf)
+              (select-window w-main)
+              (org-todo-list)
+              (setq agenda-buf (get-buffer org-agenda-buffer-name))
+              ;; `org-agenda-switch-to' on file link
+              (with-current-buffer agenda-buf
+                (goto-char (point-min))
+                (search-forward "Linked Item")
+                (beginning-of-line)
+                (call-interactively #'org-agenda-switch-to))
+              (should (= 2 (length (window-list))))
+              (should (eq (selected-window) w-main))
+              (should (file-equal-p ext-file
+                                    (buffer-file-name (window-buffer w-main))))
+              ;; `org-agenda-goto-mouse' on linked item
+              (set-window-buffer w-main agenda-buf)
+              (select-window w-main)
+              (with-current-buffer agenda-buf
+                (goto-char (point-min))
+                (search-forward "Linked Item")
+                (let ((ev (list 'mouse-2 (list w-main (point) (cons 0 0) 0))))
+                  (org-agenda-goto-mouse ev)))
+              (should (= 2 (length (window-list))))
+              (should (eq (selected-window) w-main))
+              (should (file-equal-p ext-file
+                                    (buffer-file-name (window-buffer w-main))))
+              ;; `org-agenda-goto-mouse' on plain item (delegates to `org-agenda-goto')
+              (set-window-buffer w-main agenda-buf)
+              (select-window w-main)
+              (with-current-buffer agenda-buf
+                (goto-char (point-min))
+                (search-forward "Plain Item")
+                (let ((ev (list 'mouse-2 (list w-main (point) (cons 0 0) 0))))
+                  (org-agenda-goto-mouse ev)))
+              (should (= 2 (length (window-list))))
+              (should (eq (selected-window) w-main))
+              (should (file-equal-p src-file
+                                    (buffer-file-name (window-buffer w-main))))
+              (should (eq (window-buffer w-side) other-buf)))))
+      (orgx--disable-advice)
+      (delete-other-windows)
+      (dolist (f (list src-file ext-file))
+        (when-let* ((b (find-buffer-visiting f))) (kill-buffer b))
+        (when (file-exists-p f) (delete-file f)))
+      (when (buffer-live-p agenda-buf) (kill-buffer agenda-buf))
+      (when (buffer-live-p other-buf) (kill-buffer other-buf)))))
 
 (ert-deftest orgx-insert-question-has-no-empty-response-test ()
   "A new question has no vestigial empty Response child."
