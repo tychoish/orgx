@@ -9,6 +9,7 @@ The Orgx Capture Shell (=orgx-capture-shell.el=) provides a continuous, non-moda
 1. Toggle the capture shell popup window:
    - Key: =C-c o c t= (toggle) or =C-c o c s=
    - Command: ~M-x orgx-capture-shell-toggle~
+   - New independent shell: =C-c o c n= (~M-x orgx-capture-shell-new~), switch shells: =C-c o c b= (~M-x orgx-capture-shell-switch~)
 2. Open the transient menu:
    - Key: =C-c o m= (primary) or =C-c o c x=
    - Command: ~M-x orgx-capture-shell-transient~
@@ -53,7 +54,10 @@ If no directory pattern matches, it falls back to ~orgx-capture-shell-default-fi
 ** 3. Slash Commands
 Within the REPL buffer, slash commands allow dynamic reconfiguration:
 - =/target [file[:headline]]= :: Switch target file and headline on the fly (when =:headline= is omitted, resolves from =org-capture-templates= for =file= when present).
-- =/template [name|key]= :: Switch active template formatting. Accepts builtin types (=task=, =note=, =journal=, =plain=) or any key from =org-capture-templates= (e.g. =tq=, =tt=, =atq=, =jj=). When a capture template with a concrete file target is activated, automatically aligns the active target file and headline (customizable via ~orgx-capture-shell-sync-target-on-template~).
+- =/template [name|key]= :: Switch active template formatting. Accepts builtin types (=task=, =note=, =journal=, =plain=) or any key from =org-capture-templates= (e.g. =tq=, =tt=, =atq=, =jj=). When a capture template with a concrete file target is activated, automatically aligns the active target file and headline (customizable via ~orgx-capture-shell-sync-target-on-template~). Templates may also use interactive =org-capture= escapes (=%^{Prompt}=, =%^{Prompt|default|opt1|opt2}=, =%^{PROP}p=, =%\1=..=%\9=, =%^g=/=%^G=, =%^t=/=%^T=/=%^u=/=%^U=); =C-g= aborts without writing.
+- =/new [file[:headline]]= :: Open a new independent capture shell buffer with its own target, template, and undo ring (bound to =C-c n= in shell buffers).
+- =/switch [name]= or =/shells= :: Switch between open capture shells using annotated completion (bound to =C-c b= / =C-c C-b=).
+- =/escape [text]= or =/capture [text]= :: Hand off uncommitted input to standard =org-capture= and emit a fresh prompt (bound to =C-c C-e=).
 - =/denote= :: Interactively pick a Denote note as the capture target.
 - =/undo= :: Roll back the most recently captured item.
 - =/recent= or =/list= :: List recently captured items in the session.

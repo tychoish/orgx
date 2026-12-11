@@ -9,7 +9,7 @@
 (require 'orgx-capture-shell)
 
 (defvar orgx-capture-shell-sync-target-on-template)
-(declare-function orgx-capture-shell--interpolate-template "orgx-capture-shell" (template-str text))
+(declare-function orgx-capture-shell--interpolate-template "orgx-capture-shell" (template-str text &optional file))
 (declare-function orgx-capture-shell--find-template "orgx-capture-shell" (key-or-sym))
 (declare-function orgx-capture-shell--template-keys "orgx-capture-shell" ())
 
@@ -1705,6 +1705,202 @@
             (with-current-buffer b (set-buffer-modified-p nil))
             (kill-buffer b))
           (when (file-exists-p f) (delete-file f)))))))
+
+;;; Interactive template prompts & escape to org-capture
+
+(ert-deftest orgx-capture-shell-template-prompt-escapes-test ()
+  "Interactive `%^...' prompts, properties, tags, dates, and backrefs expand."
+  (let ((tpl (concat "* TODO %? %^g\n"
+                     ":PROPERTIES:\n"
+                     "%^{EFFORT}p\n"
+                     ":END:\n"
+                     "Area: %^{Area|backend|frontend|ops}\n"
+                     "Tier: %^{Tier|a|b}\n"
+                     "Note: %^{Extra}\n"
+                     "Backref: %\\1 / %\\3\n"
+                     "Sched: %^t\n"
+                     "Stamp: %^T\n"
+                     "Log: %^u\n"
+                     "FullLog: %^U\n"
+                     "Escaped: %%^{keep} %%\\1"))
+        (strings (list "1:30" "detail $1 \\n"))
+        (cr-calls nil)
+        (date-tm (encode-time 0 45 9 15 12 2026))
+        (org-tag-alist '(("work" . ?w) ("urgent" . ?u))))
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (&rest _) (pop strings)))
+              ((symbol-function 'completing-read)
+               (lambda (prompt coll &rest _args)
+                 (push (list prompt coll) cr-calls)
+                 (cond
+                  ((string-match-p "Tags:" prompt) "work,urgent")
+                  ((string-match-p "^Area" prompt) "backend")
+                  ((string-match-p "^Tier" prompt) "b")
+                  (t ""))))
+              ((symbol-function 'org-read-date)
+               (lambda (with-time &rest _args)
+                 (if with-time date-tm "2026-12-15"))))
+      (let ((res (orgx-capture-shell--interpolate-template tpl "Ship API")))
+        (should (equal res
+                       (concat "* TODO Ship API :work:urgent:\n"
+                               ":PROPERTIES:\n"
+                               ":EFFORT: 1:30\n"
+                               ":END:\n"
+                               "Area: backend\n"
+                               "Tier: b\n"
+                               "Note: detail $1 \\n\n"
+                               "Backref: backend / detail $1 \\n\n"
+                               "Sched: <2026-12-15 Tue>\n"
+                               "Stamp: <2026-12-15 Tue 09:45>\n"
+                               "Log: [2026-12-15 Tue]\n"
+                               "FullLog: [2026-12-15 Tue 09:45]\n"
+                               "Escaped: %%^{keep} %%\\1")))
+        (let ((area-call (seq-find (lambda (c) (string-match-p "^Area" (car c)))
+                                   cr-calls))
+              (tier-call (seq-find (lambda (c) (string-match-p "^Tier" (car c)))
+                                   cr-calls)))
+          (should (equal (cadr area-call) '("backend" "frontend" "ops")))
+          (should (equal (cadr tier-call) '("a" "b")))))))
+  ;; Colon-delimited :%^g: avoids double colons and cleans empty tags
+  (cl-letf (((symbol-function 'completing-read)
+             (lambda (&rest _) "ops")))
+    (should (equal (orgx-capture-shell--interpolate-template
+                    "* TODO %? :%^g:" "Deploy")
+                   "* TODO Deploy :ops:")))
+  (cl-letf (((symbol-function 'completing-read)
+             (lambda (&rest _) "")))
+    (should (equal (orgx-capture-shell--interpolate-template
+                    "* TODO %? :%^g:" "Deploy")
+                   "* TODO Deploy")))
+  ;; %^{Prompt|default} uses read-string with default
+  (let (seen-def)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt _init _hist def)
+                 (setq seen-def def)
+                 (or def ""))))
+      (should (equal (orgx-capture-shell--interpolate-template
+                      "* TODO %?\nOwner: %^{Owner|alice}" "Check")
+                     "* TODO Check\nOwner: alice"))
+      (should (equal seen-def "alice")))))
+
+(ert-deftest orgx-capture-shell-transient-unique-keys-test ()
+  "All suffix keys in `orgx-capture-shell-transient' are unique."
+  (let* ((layout (get 'orgx-capture-shell-transient 'transient--layout))
+         (keys nil))
+    (cl-labels ((walk (node)
+                  (cond
+                   ((and (vectorp node))
+                    (seq-do #'walk node))
+                   ((consp node)
+                    (if (plist-member (cdr node) :key)
+                        (push (plist-get (cdr node) :key) keys)
+                      (seq-do #'walk node))))))
+      (walk layout))
+    (should keys)
+    (should (= (length keys) (length (delete-dups (copy-sequence keys)))))))
+
+(ert-deftest orgx-capture-shell-template-prompt-quit-aborts-cleanly-test ()
+  "Aborting an interactive prompt with `quit' writes nothing and restores prompt."
+  (orgx-capture-shell-test--with-file "* Tasks\n"
+    (let ((org-capture-templates
+           `(("xp" "prompted" entry (file+headline ,file "Tasks")
+              "* TODO %?\n:PROPERTIES:\n%^{OWNER}p\n:END:"
+              :prepend t)))
+          (orgx-capture-shell-buffer-name "*test-quit-shell*")
+          (orgx-capture-shell-window-rule nil)
+          (orgx-capture-shell-enable-flyspell nil)
+          (orgx-capture-shell-enable-corfu nil)
+          shell)
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (setq shell (orgx-capture-shell-new
+                           :file file :headline "Tasks" :template "xp"))
+              (cl-letf (((symbol-function 'read-string)
+                         (lambda (&rest _) (signal 'quit nil))))
+                (with-current-buffer shell
+                  (orgx-capture-shell-input-sender
+                   (get-buffer-process shell) "Should abort")
+                  (should (null orgx-capture-shell-undo-ring))
+                  (let ((content (buffer-string)))
+                    (should (string-match-p "Capture cancelled\\." content))
+                    (goto-char (point-max))
+                    (let ((inhibit-field-text-motion t))
+                      (beginning-of-line))
+                    (should (looking-at orgx-capture-shell--prompt-regexp)))))
+              (should (equal (orgx-capture-shell-test--contents file)
+                             "* Tasks\n")))
+          (orgx-capture-shell-test--cleanup-shell shell))))))
+
+(ert-deftest orgx-capture-shell-escape-to-org-capture-test ()
+  "Escaping hands off uncommitted input to `org-capture' without re-capture."
+  (orgx-capture-shell-test--with-file "* Tasks\n"
+    (let ((org-capture-templates
+           `(("xt" "custom" entry (file+headline ,file "Tasks")
+              "* TODO %?\n%i" :prepend t)
+             ("xb" "bare" entry (file+headline ,file "Tasks")
+              "* TODO %?" :prepend t)))
+          (orgx-capture-shell-buffer-name "*test-escape-shell*")
+          (orgx-capture-shell-window-rule nil)
+          (orgx-capture-shell-enable-flyspell nil)
+          (orgx-capture-shell-enable-corfu nil)
+          (orgx-capture-shell-sync-target-on-template nil)
+          captured-calls shell)
+      (should (eq #'orgx-capture-shell-escape-to-org-capture
+                  (keymap-lookup orgx-capture-shell-mode-map "C-c C-e")))
+      (should (transient-get-suffix 'orgx-capture-shell-transient "e"))
+      (should (member "/escape" orgx-capture-shell-commands))
+      (should (member "/capture" orgx-capture-shell-commands))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (setq shell (orgx-capture-shell-new
+                           :file file :headline "Tasks" :template "xt"))
+              ;; 1. Keybinding escape with uncommitted multiline input
+              (cl-letf (((symbol-function 'org-capture)
+                         (lambda (goto keys)
+                           (push (list goto keys org-capture-initial)
+                                 captured-calls))))
+                (with-current-buffer shell
+                  (goto-char (point-max))
+                  (insert "Escaped task\nextra body")
+                  (orgx-capture-shell-escape-to-org-capture)
+                  (should (string-match-p "\\[escaped to org-capture\\]"
+                                          (buffer-string)))
+                  ;; Hitting RET on the fresh prompt must NOT re-capture old text
+                  (goto-char (point-max))
+                  (comint-send-input)))
+              (should (equal (orgx-capture-shell-test--contents file) "* Tasks\n"))
+              (should (equal (car captured-calls)
+                             '(nil "xt" "Escaped task\nextra body")))
+              ;; 2. Builtin symbol template passes nil keys for standard dispatch
+              (with-current-buffer shell
+                (orgx-capture-shell-set-template 'task)
+                (cl-letf (((symbol-function 'org-capture)
+                           (lambda (goto keys)
+                             (push (list goto keys org-capture-initial)
+                                   captured-calls))))
+                  (orgx-capture-shell-input-sender
+                   (get-buffer-process shell) "/escape slash draft")))
+              (should (equal (car captured-calls)
+                             '(nil nil "slash draft")))
+              ;; 3. Hook seeds text into templates without %i and does not duplicate %i
+              (let ((capture-buf (generate-new-buffer " *capture-seed-test*")))
+                (unwind-protect
+                    (with-current-buffer capture-buf
+                      (let ((orgx-capture-shell--escape-initial-text "Seed me"))
+                        (insert "* TODO ")
+                        (orgx-capture-shell--seed-org-capture)
+                        (should (equal (buffer-string) "* TODO Seed me")))
+                      (erase-buffer)
+                      (let ((orgx-capture-shell--escape-initial-text "Seed me"))
+                        (insert "* TODO \nSeed me")
+                        (orgx-capture-shell--seed-org-capture)
+                        (should (equal (buffer-string) "* TODO \nSeed me"))))
+                  (kill-buffer capture-buf)))
+              (should-not (memq #'orgx-capture-shell--seed-org-capture
+                                org-capture-mode-hook)))
+          (orgx-capture-shell-test--cleanup-shell shell))))))
 
 (provide 'orgx-capture-shell-test)
 ;;; orgx-capture-shell-test.el ends here

@@ -22,6 +22,7 @@
 
 (require 'cl-lib)
 (require 'comint)
+(require 'crm)
 (require 'pcomplete)
 (require 'annotated-completing-read)
 (require 'button)
@@ -32,7 +33,12 @@
 (require 'transient)
 
 (defvar org-capture-templates)
+(defvar org-capture-initial)
 (defvar org-directory)
+(defvar org-tag-alist)
+(defvar org-tags-history)
+(defvar org-time-was-given)
+(defvar org-end-time-was-given)
 
 (defcustom orgx-capture-shell-submitted-input-style 'bold
   "How submitted capture-shell input appears in the transcript.
@@ -45,6 +51,7 @@ Applies to future submissions; editable input and output keep their faces."
 
 (declare-function denote-directory-files "denote")
 (declare-function denote-retrieve-filename-title "denote")
+(declare-function org-capture "org-capture" (&optional goto keys))
 (declare-function org-datetree-find-date-create "org-datetree" (d &optional keep-restriction))
 (declare-function calendar-current-date "calendar" (&optional offset))
 (declare-function cape-dabbrev "cape")
@@ -417,8 +424,164 @@ Each element is of the form: (LABEL VALUE ANNOTATION GROUP)."
                 items))))
     (nreverse items)))
 
-(defun orgx-capture-shell--interpolate-template (template-str text)
-  "Interpolate TEXT into Org capture TEMPLATE-STR non-modally."
+(defun orgx-capture-shell--escaped-percent-p (str pos)
+  "Return non-nil if the `%' at POS in STR is escaped by an odd run of `%'."
+  (let ((count 0)
+        (idx (1- pos)))
+    (while (and (>= idx 0) (eq (aref str idx) ?%))
+      (setq count (1+ count))
+      (setq idx (1- idx)))
+    (cl-oddp count)))
+
+(defun orgx-capture-shell--read-prompt-value (spec)
+  "Read a value for interactive template prompt SPEC.
+SPEC follows `org-capture' syntax: `Prompt' or
+`Prompt|default|opt1|opt2...'."
+  (let* ((items (split-string (or spec "") "|"))
+         (raw-label (nth 0 items))
+         (label (if (and raw-label (not (string-empty-p raw-label)))
+                    raw-label
+                  "Enter string"))
+         (raw-def (nth 1 items))
+         (default (and raw-def (not (string-empty-p raw-def)) raw-def))
+         (rest (nthcdr 2 items))
+         (prompt (format-prompt label default)))
+    (if rest
+        (let ((choices (if default
+                           (delete-dups (cons default rest))
+                         rest)))
+          (completing-read prompt choices nil nil nil nil default))
+      (read-string prompt nil nil default))))
+
+(defun orgx-capture-shell--read-property (spec)
+  "Read property value for SPEC and format as `:PROP: value'.
+Returns `(RAW-VALUE . FORMATTED)'."
+  (let* ((prop (string-trim (or (car (split-string (or spec "") "|")) "")))
+         (val (orgx-capture-shell--read-prompt-value spec))
+         (formatted (if (string-empty-p val)
+                        (format ":%s:" prop)
+                      (format ":%s: %s" prop val))))
+    (cons val formatted)))
+
+(defun orgx-capture-shell--read-tags (global-p &optional file prompt)
+  "Prompt for Org tags and return `:tag1:tag2:' or empty string.
+When GLOBAL-P is non-nil, include tags from `org-agenda-files'; otherwise
+include tags from FILE when readable.  Optional PROMPT overrides `Tags'."
+  (let* ((files (cond
+                 (global-p (seq-filter #'file-exists-p (org-agenda-files)))
+                 ((and file (file-exists-p file)) (list file))
+                 (t nil)))
+         (file-tags (when files
+                      (mapcar #'car (org-global-tags-completion-table files))))
+         (alist-tags (seq-filter #'stringp
+                                 (mapcar #'car-safe
+                                         (bound-and-true-p org-tag-alist))))
+         (table (delete-dups (delq nil (append file-tags alist-tags))))
+         (label (if (and prompt (not (string-empty-p prompt)))
+                    (concat prompt ": ")
+                  "Tags: "))
+         (crm-separator "[ \t]*[:,][ \t]*")
+         (chosen (completing-read-multiple
+                  label table nil nil nil 'org-tags-history))
+         (tags (seq-remove #'string-empty-p (mapcar #'string-trim chosen))))
+    (if tags (format ":%s:" (string-join tags ":")) "")))
+
+(defun orgx-capture-shell--read-timestamp (key &optional prompt)
+  "Read an Org timestamp for KEY (\"t\", \"T\", \"u\", or \"U\").
+Optional PROMPT is passed to `org-read-date'."
+  (let* ((with-time (member key '("T" "U")))
+         (inactive (member key '("u" "U")))
+         (org-time-was-given nil)
+         (org-end-time-was-given nil)
+         (raw (org-read-date with-time t nil prompt))
+         (time (if (stringp raw) (org-time-string-to-time raw) raw))
+         (include-time (or with-time org-time-was-given
+                           (and (stringp raw)
+                                (string-match-p "[0-9]+:[0-9]+" raw)))))
+    (format-time-string (org-time-stamp-format include-time inactive) time)))
+
+(defun orgx-capture-shell--replace-backrefs (str answers &optional starred)
+  "Replace `%\\N' (or `%\\*N' when STARRED) in STR from ANSWERS."
+  (let ((re (if starred "%\\\\\\*\\([1-9][0-9]*\\)" "%\\\\\\([1-9][0-9]*\\)"))
+        (pos 0)
+        (res str))
+    (while (string-match re res pos)
+      (let ((beg (match-beginning 0))
+            (end (match-end 0))
+            (idx (1- (string-to-number (match-string 1 res)))))
+        (if (orgx-capture-shell--escaped-percent-p res beg)
+            (setq pos end)
+          (let ((val (or (nth idx answers) "")))
+            (setq res (replace-match val t t res))
+            (setq pos (+ beg (length val)))))))
+    res))
+
+(defun orgx-capture-shell--expand-interactive-prompts
+    (str &optional title consume-title file)
+  "Expand interactive `%^...' escapes and `%\\N' backreferences in STR.
+When CONSUME-TITLE is non-nil and TITLE is nonempty, the first plain
+`%^{Prompt}' without options receives TITLE without prompting.  FILE is
+used for local tag completion in `%^g'.
+Returns `(EXPANDED . TITLE-CONSUMED-P)'."
+  (let ((re "%\\^\\(?:{\\([^}]*\\)}\\)?\\([gGptTuU]\\)?")
+        (pos 0)
+        (res str)
+        (title-consumed nil)
+        (strings nil)
+        (strings-all nil))
+    (while (string-match re res pos)
+      (let ((beg (match-beginning 0))
+            (end (match-end 0))
+            (spec (match-string 1 res))
+            (key (match-string 2 res)))
+        (if (orgx-capture-shell--escaped-percent-p res beg)
+            (setq pos end)
+          (let ((rep ""))
+            (pcase key
+              ((or "g" "G")
+               (let ((tags (orgx-capture-shell--read-tags
+                            (equal key "G") file spec))
+                     (pre-colon (and (> beg 0) (eq (aref res (1- beg)) ?:)))
+                     (post-colon (and (< end (length res))
+                                      (eq (aref res end) ?:))))
+                 (push tags strings-all)
+                 (cond
+                  ((not (string-empty-p tags))
+                   (setq rep (substring tags
+                                        (if pre-colon 1 0)
+                                        (- (length tags) (if post-colon 1 0)))))
+                  ((and pre-colon post-colon)
+                   (setq beg (1- beg))
+                   (setq end (1+ end))
+                   (setq rep "")))))
+              ("p"
+               (let ((pair (orgx-capture-shell--read-property spec)))
+                 (push (car pair) strings-all)
+                 (setq rep (cdr pair))))
+              ((or "t" "T" "u" "U")
+               (setq rep (orgx-capture-shell--read-timestamp key spec))
+               (push rep strings-all))
+              (_
+               (let ((val
+                      (if (and consume-title (not title-consumed)
+                               (stringp title) (not (string-empty-p title))
+                               (not (and spec (string-search "|" spec))))
+                          (progn
+                            (setq title-consumed t)
+                            title)
+                        (orgx-capture-shell--read-prompt-value spec))))
+                 (push val strings)
+                 (push val strings-all)
+                 (setq rep val))))
+            (setq res (concat (substring res 0 beg) rep (substring res end)))
+            (setq pos (+ beg (length rep)))))))
+    (setq res (orgx-capture-shell--replace-backrefs res (nreverse strings)))
+    (setq res (orgx-capture-shell--replace-backrefs res (nreverse strings-all) t))
+    (cons res title-consumed)))
+
+(defun orgx-capture-shell--interpolate-template (template-str text &optional file)
+  "Interpolate TEXT into Org capture TEMPLATE-STR.
+Optional FILE supplies tag completion context for `%^g' prompts."
   (let* ((res template-str)
          (trimmed (string-trim text))
          (parts (split-string trimmed "\n"))
@@ -426,31 +589,18 @@ Each element is of the form: (LABEL VALUE ANNOTATION GROUP)."
          (body (when (cdr parts)
                  (string-trim-right (string-join (cdr parts) "\n"))))
          (has-i (string-match-p "%i" res))
-         (title-inserted nil))
-    ;; 1. Expand title prompts if present
-    (when (string-match-p "%(orgx-capture--read-title)" res)
-      (setq res (replace-regexp-in-string "%(orgx-capture--read-title)" (lambda (_) title) res t t))
-      (setq title-inserted t))
-    (when (string-match-p "%\\^{[^}]*}" res)
-      (setq res (replace-regexp-in-string "%\\^{[^}]*}" (lambda (_) title) res t t))
-      (setq title-inserted t))
-    ;; 2. If title wasn't consumed by explicit prompt, place it at %?
-    (if title-inserted
-        (setq res (replace-regexp-in-string "%\\?" "" res t t))
-      (if (string-match-p "%\\?" res)
-          (setq res (replace-regexp-in-string "%\\?" (lambda (_) title) res t t))
-        (unless (string-empty-p title)
-          (setq res (concat res " " title)))))
-    ;; 3. Expand %<FORMAT> timestamps
+         (has-read-title (string-match-p "%(orgx-capture--read-title)" res))
+         (has-cursor (string-match-p "%\\?" res))
+         (title-inserted (or has-read-title has-cursor)))
+    ;; 1. Expand %<FORMAT> and non-interactive timestamp macros
     (while (string-match "%<\\([^>]+\\)>" res)
       (let ((fmt (match-string 1 res)))
         (setq res (replace-match (format-time-string fmt) t t res))))
-    ;; 4. Expand standard timestamp macros
     (setq res (replace-regexp-in-string "%T" (lambda (_) (format-time-string "<%Y-%m-%d %a %H:%M>")) res t t))
     (setq res (replace-regexp-in-string "%t" (lambda (_) (format-time-string "<%Y-%m-%d %a>")) res t t))
     (setq res (replace-regexp-in-string "%U" (lambda (_) (format-time-string "[%Y-%m-%d %a %H:%M]")) res t t))
     (setq res (replace-regexp-in-string "%u" (lambda (_) (format-time-string "[%Y-%m-%d %a]")) res t t))
-    ;; 5. Expand link placeholders
+    ;; 2. Expand link and kill-ring placeholders
     (let ((link (if (bound-and-true-p org-stored-links)
                     (let ((latest (car org-stored-links)))
                       (if (cadr latest)
@@ -460,11 +610,25 @@ Each element is of the form: (LABEL VALUE ANNOTATION GROUP)."
       (setq res (replace-regexp-in-string "%(orgx-capture--get-link)" (lambda (_) link) res t t))
       (setq res (replace-regexp-in-string "%(orgx-capture--prompt-link)" (lambda (_) link) res t t))
       (setq res (replace-regexp-in-string "%a" (lambda (_) link) res t t)))
-    ;; 6. Expand clipboard / region / kill-ring placeholders
-    (setq res (replace-regexp-in-string "%i" (lambda (_) (or body "")) res t t))
     (setq res (replace-regexp-in-string "%x" "" res t t))
     (setq res (replace-regexp-in-string "%c" (lambda (_) (or (and (fboundp 'current-kill) (ignore-errors (current-kill 0 t))) "")) res t t))
-    ;; 7. Clean up and append body when template lacked %i
+    ;; 3. Expand interactive %^... prompts and %\1..%\9 backreferences
+    (let ((expanded (orgx-capture-shell--expand-interactive-prompts
+                     res title (not title-inserted)
+                     (or file orgx-capture-shell-current-file))))
+      (setq res (car expanded))
+      (when (cdr expanded)
+        (setq title-inserted t)))
+    ;; 4. Place title and body into explicit slots (or append)
+    (when has-read-title
+      (setq res (replace-regexp-in-string "%(orgx-capture--read-title)" (lambda (_) title) res t t)))
+    (if has-cursor
+        (setq res (replace-regexp-in-string
+                   "%\\?" (if has-read-title "" (lambda (_) title)) res t t))
+      (unless (or title-inserted (string-empty-p title))
+        (setq res (concat res " " title))))
+    (setq res (replace-regexp-in-string "%i" (lambda (_) (or body "")) res t t))
+    ;; 5. Clean up and append body when template lacked %i
     (setq res (string-trim-right res))
     (if (and body (not has-i) (not (string-empty-p body)))
         (concat res "\n" body)
@@ -484,7 +648,8 @@ matching `org-capture-templates' entry targeting FILE when available."
           (let ((template-body (nth 4 entry)))
             (cond
              ((stringp template-body)
-              (orgx-capture-shell--interpolate-template template-body trimmed))
+              (orgx-capture-shell--interpolate-template
+               template-body trimmed file))
              ((functionp template-body)
               (funcall template-body))
              (t
@@ -1265,6 +1430,9 @@ Returns a plist (:error MSG) or (:file EXP :has-headline BOOL :headline H)."
                       (string-join (orgx-capture-shell--template-keys) ", ")))))))
       ("form"
        (orgx-capture-shell--run-form args))
+      ((or "escape" "capture")
+       (orgx-capture-shell--launch-org-capture (string-trim args))
+       "[escaped to org-capture]")
       ("denote"
        (if (fboundp 'denote-directory-files)
            (let* ((files (denote-directory-files))
@@ -1296,6 +1464,7 @@ Returns a plist (:error MSG) or (:file EXP :has-headline BOOL :headline H)."
                     "  /template [task|note|journal|plain] - Switch capture formatting template"
                     "  /new [file[:headline]]     - Open a new independent capture shell"
                     "  /switch [name], /shells   - Switch between open capture shells"
+                    "  /escape [text], /capture  - Hand off input to standard org-capture"
                     "  /form [title]             - Capture via a form (also: end a line with the form trigger, or C-RET)"
                     "  /denote                   - Pick a denote note as capture target"
                     "  /undo                     - Undo the most recently captured item"
@@ -1328,6 +1497,13 @@ A doubled trigger is an escape: it captures INPUT with one trigger removed."
         (string-remove-suffix trigger input)
       input)))
 
+(defun orgx-capture-shell--submitted-input-face ()
+  "Return the face for submitted capture-shell input, or nil for plain."
+  (pcase orgx-capture-shell-submitted-input-style
+    ('bold 'bold)
+    ('italic 'italic)
+    ('dim 'shadow)))
+
 (defun orgx-capture-shell-input-sender (proc input)
   "Send and process INPUT from the comint prompt via PROC.
 A semicolon followed by body text separates the title from the body.
@@ -1340,10 +1516,7 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
        comint-last-input-start
        (- comint-last-input-end (if comint-input-sender-no-newline 0 1))
        'font-lock-face
-       (pcase orgx-capture-shell-submitted-input-style
-         ('bold 'bold)
-         ('italic 'italic)
-         ('dim 'shadow)))))
+       (orgx-capture-shell--submitted-input-face))))
   (let* ((shell-buf (process-buffer proc))
          (trimmed (string-trim input))
          (force orgx-capture-shell--force-form)
@@ -1352,6 +1525,21 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
          (msg
           (condition-case err
               (cond
+               ((and (not orgx-capture-shell-hide-slash-commands)
+                     (string-match
+                      "\\`/\\(?:escape\\|capture\\)\\(?:[ \t]+\\(.*\\)\\)?\\'"
+                      trimmed))
+                (let ((text (string-trim (or (match-string 1 trimmed) "")))
+                      (tpl orgx-capture-shell-current-template))
+                  (when (buffer-live-p shell-buf)
+                    (with-current-buffer shell-buf
+                      (orgx-capture-shell--rename-buffer)
+                      (comint-output-filter
+                       proc
+                       (concat "[escaped to org-capture]\n"
+                               (orgx-capture-shell--prompt-string 'ready)))))
+                  (orgx-capture-shell--launch-org-capture text tpl)
+                  :escaped))
                ((string-prefix-p "/" trimmed)
                 (if orgx-capture-shell-hide-slash-commands
                     (progn
@@ -1374,10 +1562,13 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
                        (concat (substring text 0 (match-beginning 0)) "\n"
                                (substring text (match-beginning 1)))
                      text)))))
+            (quit
+             (setq orgx-capture-shell--status 'ready)
+             "Capture cancelled.")
             (error
              (setq orgx-capture-shell--status 'error)
              (error-message-string err)))))
-    (when (buffer-live-p shell-buf)
+    (when (and (not (eq msg :escaped)) (buffer-live-p shell-buf))
       (with-current-buffer shell-buf
         (orgx-capture-shell--rename-buffer)
         (when (and msg (not (string-empty-p msg)))
@@ -1397,7 +1588,8 @@ Use \\`C-j' to insert a literal newline before submitting with RET."
 
 (defconst orgx-capture-shell-commands
   '("/target" "/template" "/new" "/switch" "/shells"
-    "/form" "/denote" "/undo" "/recent" "/list" "/clear" "/help")
+    "/escape" "/capture" "/form" "/denote" "/undo" "/recent" "/list"
+    "/clear" "/help")
   "List of recognized slash commands in `orgx-capture-shell'.")
 
 (defun orgx-capture-shell--input-start ()
@@ -1541,6 +1733,75 @@ Completes command names, `/template' names, `/switch' shells, and
 
 (declare-function annotated-completing-read "annotated-completing-read")
 
+(defvar orgx-capture-shell--escape-initial-text nil
+  "In-progress shell text passed to `org-capture' on escape.")
+
+(defun orgx-capture-shell--seed-org-capture ()
+  "Insert escaped shell text into a new `org-capture' buffer if absent."
+  (when (and orgx-capture-shell--escape-initial-text
+             (not (string-empty-p orgx-capture-shell--escape-initial-text)))
+    (let ((text orgx-capture-shell--escape-initial-text))
+      (setq orgx-capture-shell--escape-initial-text nil)
+      (unless (save-excursion
+                (goto-char (point-min))
+                (search-forward text nil t))
+        (insert text)))))
+
+(defun orgx-capture-shell--launch-org-capture (&optional initial-text template)
+  "Invoke standard `org-capture' with optional INITIAL-TEXT and TEMPLATE.
+If TEMPLATE matches a string key in `org-capture-templates', dispatch
+directly to that key; otherwise open standard `org-capture' selection."
+  (let* ((tpl (or template orgx-capture-shell-current-template))
+         (key (and (stringp tpl)
+                   (orgx-capture-shell--find-template tpl)
+                   tpl))
+         (text (and (stringp initial-text)
+                    (not (string-empty-p (string-trim initial-text)))
+                    (string-trim initial-text)))
+         (org-capture-initial text)
+         (orgx-capture-shell--escape-initial-text text))
+    (when text
+      (add-hook 'org-capture-mode-hook #'orgx-capture-shell--seed-org-capture))
+    (unwind-protect
+        (org-capture nil key)
+      (remove-hook 'org-capture-mode-hook #'orgx-capture-shell--seed-org-capture))))
+
+;;;###autoload
+(defun orgx-capture-shell-escape-to-org-capture ()
+  "Commit current shell input as escaped and launch standard `org-capture'.
+Grabs any uncommitted text after the prompt, marks the shell turn
+complete with a fresh prompt so it will not be re-captured, and
+dispatches to `org-capture'."
+  (interactive)
+  (unless (derived-mode-p 'orgx-capture-shell-mode)
+    (user-error "Not in an orgx capture shell"))
+  (let* ((proc (get-buffer-process (current-buffer)))
+         (pmark (and proc (process-mark proc)))
+         (start (if (and pmark (eq (marker-buffer pmark) (current-buffer)))
+                    (marker-position pmark)
+                  (orgx-capture-shell--input-start)))
+         (raw (buffer-substring-no-properties start (point-max)))
+         (text (string-trim raw))
+         (tpl orgx-capture-shell-current-template))
+    (goto-char (point-max))
+    (if (not (string-empty-p text))
+        (progn
+          (when-let* ((face (orgx-capture-shell--submitted-input-face)))
+            (with-silent-modifications
+              (put-text-property start (point-max) 'font-lock-face face)))
+          (unless (bolp) (insert "\n")))
+      (delete-region start (point-max))
+      (unless (bolp) (insert "\n")))
+    (when (and proc (process-live-p proc))
+      (set-marker (process-mark proc) (point-max)))
+    (let ((notice (concat "[escaped to org-capture]\n"
+                          (orgx-capture-shell--prompt-string 'ready))))
+      (if (and proc (process-live-p proc))
+          (comint-output-filter proc notice)
+        (insert notice)))
+    (goto-char (point-max))
+    (orgx-capture-shell--launch-org-capture text tpl)))
+
 (defun orgx-capture-shell-command-menu ()
   "Prompt for an action using `annotated-completing-read' or transient."
   (interactive)
@@ -1548,6 +1809,7 @@ Completes command names, `/template' names, `/switch' shells, and
           '(("Transient Menu"  . ("Open full interactive transient menu" . transient))
             ("New Shell"       . ("Open a new independent capture shell" . new))
             ("Switch Shell"    . ("Switch to another open capture shell" . switch))
+            ("Escape to org-capture" . ("Hand off input to standard org-capture" . escape))
             ("Set Target File" . ("Select target Org file and headline" . target))
             ("Set Template"    . ("Select capture template type" . template))
             ("Set Denote"      . ("Pick a denote note as capture target" . denote))
@@ -1566,6 +1828,7 @@ Completes command names, `/template' names, `/switch' shells, and
          (orgx-capture-shell-transient)))
       ('new (call-interactively #'orgx-capture-shell-new))
       ('switch (call-interactively #'orgx-capture-shell-switch))
+      ('escape (call-interactively #'orgx-capture-shell-escape-to-org-capture))
       ('target (call-interactively #'orgx-capture-shell-set-target-file))
       ('template (call-interactively #'orgx-capture-shell-set-template))
       ('denote (call-interactively #'orgx-capture-shell-set-denote-target))
@@ -1593,6 +1856,7 @@ Only triggers command menu when point is at prompt start."
   "C-c C-k" #'comint-kill-input
   "C-c C-c" #'comint-send-input
   "C-c C-o" #'orgx-capture-shell-command-menu
+  "C-c C-e" #'orgx-capture-shell-escape-to-org-capture
   "C-c C-r" #'orgx-capture-shell-restart
   "C-c C-b" #'orgx-capture-shell-switch
   "C-c b"   #'orgx-capture-shell-switch
@@ -1991,6 +2255,7 @@ When TEMPLATE specifies a target file in `org-capture-templates' and
     ("n" "New Capture Shell" orgx-capture-shell-new)
     ("b" "Switch Capture Shell" orgx-capture-shell-switch)
     ("F" "Capture Form" orgx-capture-shell-form)
+    ("e" "Escape to org-capture" orgx-capture-shell-escape-to-org-capture)
     ("u" "Undo Last Capture" orgx-capture-shell-undo-command)
     ("r" "Restart Helper" orgx-capture-shell-restart)
     ("o" "Visit Current Target" orgx-capture-shell-visit-target-command)
