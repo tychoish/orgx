@@ -14,6 +14,12 @@
 (require 'orgx-bulk-buffer)
 (require 'orgx-mcp)
 
+(ert-deftest orgx-mcp-provider-test ()
+  "The Orgx provider contributes its own service."
+  (let ((mcpkit-registry nil))
+    (should (equal (orgx-mcp-provider) '(orgx)))
+    (should (mcpkit-get-service 'orgx))))
+
 (defun orgx-mcp-test--call (tool args)
   "Invoke registered TOOL's handler with ARGS and return its result.
 Signal an error carrying the handler's error message on failure."

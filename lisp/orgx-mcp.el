@@ -703,5 +703,14 @@ KEYS are the required string arguments.  FILE must be allowed (see
                   :required ["plan_id"])
   (apply #'hitl-plan-mcp-status :domain "orgx-diff" args))
 
+;;;###autoload
+(defun orgx-mcp-provider ()
+  "Register and return the Orgx MCP service name."
+  (unless (mcpkit-get-service 'orgx)
+    (mcpkit-register-service orgx-mcp-service))
+  '(orgx))
+
+;;;###autoload (add-hook 'mcpkit-provider-functions #'orgx-mcp-provider)
+
 (provide 'orgx-mcp)
 ;;; orgx-mcp.el ends here
