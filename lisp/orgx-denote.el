@@ -18,6 +18,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'outline)
+(require 'orgx-capture)
 (require 'org)
 (require 'org-element)
 (require 'org-agenda)
@@ -710,40 +711,6 @@ With prefix ARG, scans `org-agenda-files' instead."
 
 
 ;;; Capture template integration
-
-;;;###autoload
-(defun orgx-denote-setup-capture-templates ()
-  "Register Denote templates into `org-capture-templates'."
-  (interactive)
-  (when (boundp 'org-capture-templates)
-    (when (or (fboundp 'denote-org-capture)
-              (fboundp 'denote-journal-capture-entry-today))
-      (unless (assoc "d" org-capture-templates)
-        (add-to-list 'org-capture-templates '("d" "denote"))))
-    (when (fboundp 'denote-org-capture)
-      (add-to-list 'org-capture-templates
-                   '("dn" "denote note" plain
-                     (file denote-last-path)
-                     #'denote-org-capture
-                     :no-save t
-                     :immediate-finish nil
-                     :kill-buffer t
-                     :jump-to-captured t)))
-    (when (fboundp 'denote-journal-capture-entry-today)
-      (add-to-list 'org-capture-templates
-                   '("dj" "denote journal (today)" entry
-                     (file+olp denote-journal-capture-entry-today "Journal")
-                     "* %(denote-journal-capture-timestamp) %^{Entry}\n%?"
-                     :no-save t
-                     :kill-buffer t
-                     :jump-to-captured t))
-      (add-to-list 'org-capture-templates
-                   '("dJ" "denote journal (date)" entry
-                     (file+olp denote-journal-capture-entry-for-date "Journal")
-                     "* %(denote-journal-capture-timestamp) %^{Entry}\n%?"
-                     :no-save t
-                     :kill-buffer t
-                     :jump-to-captured t)))))
 
 ;;; Open-items capture
 

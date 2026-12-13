@@ -1195,18 +1195,8 @@ packages also extend."
   (setq orgx-global--saved-settings nil))
 
 (defun orgx--setup-capture-once (&rest _)
-  "Restore capture templates before each capture entry point.
-Keep registration installed so later settings changes and newly loaded
-Denote integrations are picked up on the next capture."
-  (require 'orgx-denote)
-  (let ((templates (let (org-capture-templates)
-                     (orgx-capture-setup-standard-templates)
-                     org-capture-templates)))
-    (seq-do (lambda (template)
-              (unless (assoc (car template) org-capture-templates)
-                (setq org-capture-templates
-                      (append org-capture-templates (list template)))))
-            templates)))
+  "Restore capture templates without initializing the rest of Orgx."
+  (orgx-capture-register-templates))
 
 (defun orgx--setup-agenda-once (&rest _)
   "Restore Denote commands before each agenda dispatch."

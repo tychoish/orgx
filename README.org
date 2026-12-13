@@ -4,6 +4,12 @@
 
 Org mode extensions, structured capture templates, continuous REPL capture shell, and native command-line tooling for Emacs.
 
+=orgx-global-mode= registers capture templates during idle warm-up without
+loading Orgx, Org capture, or the agenda. =orgx-capture-register-templates=
+also makes those defaults available to programmatic consumers and preserves
+existing user templates. Full setup follows Org and agenda mode hooks or
+explicit capture and agenda entry points.
+
 * Capture file registration
 
 Register a file and select its stock template families. Each family accepts

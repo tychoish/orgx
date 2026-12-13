@@ -8,6 +8,43 @@
 (require 'ert)
 (require 'orgx)
 
+(ert-deftest orgx-global-warm-only-registers-capture-templates-test ()
+  "Idle warming registers templates without running full Orgx setup."
+  (let ((orgx-global-mode t)
+        (orgx-global--initialized nil)
+        (orgx-global--warm-timer t)
+        registered)
+    (cl-letf (((symbol-function 'orgx-global--ensure-setup)
+               (lambda (&rest _) (ert-fail "Warm-up initialized Orgx")))
+              ((symbol-function 'orgx-capture-register-templates)
+               (lambda () (setq registered t))))
+      (orgx-global--warm)
+      (should registered)
+      (should-not orgx-global--initialized)
+      (should-not orgx-global--warm-timer))))
+
+(ert-deftest orgx-capture-registration-preserves-user-templates-test ()
+  "Lightweight registration preserves user templates and adds defaults once."
+  (let ((org-capture-templates '(("tt" "Personal task" entry
+                                (file "personal.org") "* TODO %?"))))
+    (orgx-capture-register-templates)
+    (should (equal (cadr (assoc "tt" org-capture-templates)) "Personal task"))
+    (should (assoc "jj" org-capture-templates))
+    (let ((templates (copy-tree org-capture-templates)))
+      (orgx-capture-register-templates)
+      (should (equal templates org-capture-templates)))))
+
+(ert-deftest orgx-global-warm-does-not-require-org-libraries-test ()
+  "Warm registration uses template data without requiring capture or agenda."
+  (let ((orgx-global-mode t)
+        (org-capture-templates nil))
+    (cl-letf (((symbol-function 'require)
+               (lambda (feature &rest _)
+                 (ert-fail (format "Warm-up required %s" feature)))))
+      (orgx-global--warm)
+      (should (assoc "tt" org-capture-templates))
+      (should (assoc "jj" org-capture-templates)))))
+
 ;; Ensure these are dynamically bound (special) so library code using
 ;; `set'/`add-to-list' on their value cells is observable from tests.
 (defvar popper-reference-buffers)

@@ -31,7 +31,7 @@
 (declare-function agent-shell-queue-capture-from-context "agent-shell-queue")
 (declare-function org-agenda-files "org")
 
-(defvar org-capture-templates)
+(defvar org-capture-templates nil)
 (defvar org-capture-plist)
 (defvar org-stored-links)
 (defvar org-directory)
@@ -457,7 +457,6 @@ See `orgx-capture-register-file' for stock template specifications."
 (defun orgx-capture-setup-standard-templates ()
   "Install standard orgx capture templates using customizable default files."
   (interactive)
-  (require 'org-capture)
   (unless (boundp 'org-capture-templates)
     (setq org-capture-templates nil))
   (seq-do (lambda (header) (add-to-list 'org-capture-templates header t))
@@ -483,6 +482,54 @@ See `orgx-capture-register-file' for stock template specifications."
   (orgx-capture-setup-asq-template)
   (when (fboundp 'orgx-denote-setup-capture-templates)
     (orgx-denote-setup-capture-templates)))
+
+;;;###autoload
+(defun orgx-denote-setup-capture-templates ()
+  "Register Denote templates into `org-capture-templates'."
+  (interactive)
+  (when (boundp 'org-capture-templates)
+    (when (or (fboundp 'denote-org-capture)
+              (fboundp 'denote-journal-capture-entry-today))
+      (unless (assoc "d" org-capture-templates)
+        (add-to-list 'org-capture-templates '("d" "denote"))))
+    (when (fboundp 'denote-org-capture)
+      (add-to-list 'org-capture-templates
+                   '("dn" "denote note" plain
+                     (file denote-last-path)
+                     #'denote-org-capture
+                     :no-save t
+                     :immediate-finish nil
+                     :kill-buffer t
+                     :jump-to-captured t)))
+    (when (fboundp 'denote-journal-capture-entry-today)
+      (add-to-list 'org-capture-templates
+                   '("dj" "denote journal (today)" entry
+                     (file+olp denote-journal-capture-entry-today "Journal")
+                     "* %(denote-journal-capture-timestamp) %^{Entry}\n%?"
+                     :no-save t
+                     :kill-buffer t
+                     :jump-to-captured t))
+      (add-to-list 'org-capture-templates
+                   '("dJ" "denote journal (date)" entry
+                     (file+olp denote-journal-capture-entry-for-date "Journal")
+                     "* %(denote-journal-capture-timestamp) %^{Entry}\n%?"
+                     :no-save t
+                     :kill-buffer t
+                     :jump-to-captured t)))))
+
+;;;###autoload
+(defun orgx-capture-register-templates ()
+  "Restore capture templates before each capture entry point.
+Keep registration installed so later settings changes and newly loaded
+Denote integrations are picked up on the next capture."
+  (let ((templates (let (org-capture-templates)
+                     (orgx-capture-setup-standard-templates)
+                     org-capture-templates)))
+    (seq-do (lambda (template)
+              (unless (assoc (car template) org-capture-templates)
+                (setq org-capture-templates
+                      (append org-capture-templates (list template)))))
+            templates)))
 
 (provide 'orgx-capture)
 ;;; orgx-capture.el ends here

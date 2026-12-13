@@ -509,31 +509,26 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
             (should-not called))
         (orgx-global-mode -1)))))
 
-(ert-deftest orgx-global-mode-registers-agenda-on-agenda-load-test ()
-  "Agenda commands register when `org-agenda' loads, not on the idle warm timer."
+(ert-deftest orgx-global-mode-registers-agenda-on-mode-hook-test ()
+  "Agenda setup follows its mode hook without observing library loads."
   (let ((orgx-global-mode nil)
         (orgx-global--initialized nil)
         (orgx-global-warm-delay nil)
-        (after-load-functions nil)
+        (org-agenda-mode-hook nil)
         (registered nil))
     (cl-letf (((symbol-function 'orgx-global--ensure-setup) #'ignore)
               ((symbol-function 'orgx--setup-agenda-once)
-               (lambda (&rest _) (setq registered t)))
-              ((symbol-function 'featurep)
-               (let ((original (symbol-function 'featurep)))
-                 (lambda (feature &optional subfeature)
-                   (and (not (eq feature 'org-agenda))
-                        (funcall original feature subfeature))))))
+               (lambda (&rest _) (setq registered t))))
       (unwind-protect
           (progn
             (orgx-global-mode 1)
             (should-not registered)
-            (should (memq 'orgx-global--after-agenda-load after-load-functions))
-            (cl-letf (((symbol-function 'featurep)
-                       (lambda (&rest _) t)))
-              (run-hook-with-args 'after-load-functions "org-agenda"))
+            (should (memq #'orgx-global--agenda-mode-setup org-agenda-mode-hook))
+            (run-hooks 'org-agenda-mode-hook)
             (should registered)
-            (should-not (memq 'orgx-global--after-agenda-load after-load-functions)))
+            (orgx-global-mode -1)
+            (should-not (memq #'orgx-global--agenda-mode-setup
+                              org-agenda-mode-hook)))
         (orgx-global-mode -1)))))
 
 (ert-deftest orgx-global-mode-preserves-prior-local-setup-test ()

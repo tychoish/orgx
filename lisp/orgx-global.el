@@ -5,6 +5,8 @@
 
 ;;; Code:
 
+(autoload 'orgx-capture-register-templates "orgx-capture")
+
 (declare-function orgx-setup "orgx")
 (declare-function orgx--setup-babel-once "orgx")
 (declare-function orgx--setup-modules-once "orgx")
@@ -212,18 +214,13 @@ Other consumers (capture selectors, queues, MCP tools) read
 `org-capture-templates' without going through `org-capture'."
   (setq orgx-global--warm-timer nil)
   (when orgx-global-mode
-    (orgx-global--ensure-setup)
-    (orgx--setup-capture-once)))
+    (orgx-capture-register-templates)))
 
-(defun orgx-global--after-agenda-load (&rest _)
-  "Register Denote agenda commands once `org-agenda' has loaded.
-Self-removing member of `after-load-functions'; a no-op until the feature
-is provided."
-  (when (featurep 'org-agenda)
-    (remove-hook 'after-load-functions #'orgx-global--after-agenda-load)
-    (when orgx-global-mode
-      (orgx-global--ensure-setup)
-      (orgx--setup-agenda-once))))
+(defun orgx-global--agenda-mode-setup ()
+  "Register Denote agenda commands when an agenda buffer is initialized."
+  (when orgx-global-mode
+    (orgx-global--ensure-setup)
+    (orgx--setup-agenda-once)))
 
 (defun orgx-global--org-mode-setup ()
   "Initialize Orgx for the first Org buffer."
@@ -265,13 +262,9 @@ is provided."
         (advice-add 'orgx-capture-shell :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture-shell-new :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture-shell-toggle :before #'orgx-global--before-capture)
-        (when (and (featurep 'org)
-                   (or (featurep 'orgx) (not load-in-progress)))
+        (when (featurep 'orgx)
           (orgx-global--ensure-setup))
-        (if (and (featurep 'org-agenda)
-                 (or (featurep 'orgx) (not load-in-progress)))
-            (orgx-global--after-agenda-load)
-          (add-hook 'after-load-functions #'orgx-global--after-agenda-load))
+        (add-hook 'org-agenda-mode-hook #'orgx-global--agenda-mode-setup)
         (when (and orgx-global-warm-delay (not orgx-global--warm-timer))
           (setq orgx-global--warm-timer
                 (run-with-idle-timer orgx-global-warm-delay nil #'orgx-global--warm))))
@@ -280,7 +273,7 @@ is provided."
     (setq orgx-global--warm-timer nil)
     (setq orgx-global--initialized nil)
     (remove-hook 'org-mode-hook #'orgx-global--org-mode-setup)
-    (remove-hook 'after-load-functions #'orgx-global--after-agenda-load)
+    (remove-hook 'org-agenda-mode-hook #'orgx-global--agenda-mode-setup)
     (advice-remove 'org-agenda #'orgx-global--before-agenda)
     (advice-remove 'org-capture #'orgx-global--before-capture)
     (advice-remove 'orgx-capture #'orgx-global--before-capture)
