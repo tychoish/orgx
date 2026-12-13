@@ -23,6 +23,21 @@
       (should-not orgx-global--initialized)
       (should-not orgx-global--warm-timer))))
 
+(ert-deftest orgx-capture-registration-initializes-unbound-templates-test ()
+  "Registration persists templates when Org has not initialized its variable."
+  (let ((org-capture-templates nil))
+    (makunbound 'org-capture-templates)
+    (cl-letf (((symbol-function 'require)
+               (lambda (feature &rest _)
+                 (ert-fail (format "Registration required %s" feature)))))
+      (orgx-capture-register-templates)
+      (should (boundp 'org-capture-templates))
+      (should (assoc "tt" org-capture-templates))
+      (should (assoc "jj" org-capture-templates))
+      (let ((templates (copy-tree org-capture-templates)))
+        (orgx-capture-register-templates)
+        (should (equal templates org-capture-templates))))))
+
 (ert-deftest orgx-capture-registration-preserves-user-templates-test ()
   "Lightweight registration preserves user templates and adds defaults once."
   (let ((org-capture-templates '(("tt" "Personal task" entry

@@ -31,7 +31,7 @@
 (declare-function agent-shell-queue-capture-from-context "agent-shell-queue")
 (declare-function org-agenda-files "org")
 
-(defvar org-capture-templates nil)
+(defvar org-capture-templates)
 (defvar org-capture-plist)
 (defvar org-stored-links)
 (defvar org-directory)
@@ -522,6 +522,8 @@ See `orgx-capture-register-file' for stock template specifications."
   "Restore capture templates before each capture entry point.
 Keep registration installed so later settings changes and newly loaded
 Denote integrations are picked up on the next capture."
+  (unless (boundp 'org-capture-templates)
+    (setq org-capture-templates nil))
   (let ((templates (let (org-capture-templates)
                      (orgx-capture-setup-standard-templates)
                      org-capture-templates)))
