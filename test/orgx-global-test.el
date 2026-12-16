@@ -132,5 +132,19 @@
       (when was-on
         (orgx-global-mode 1)))))
 
+(ert-deftest orgx-color-uses-color-function-test ()
+  "Use `orgx-color-function' when configured, before Modus or fallback."
+  (let ((orgx-color-function (lambda (name)
+                               (when (eq name 'red) "#a60000")))
+        modus-calls)
+    (cl-letf (((symbol-function 'modus-themes-get-color-value)
+               (lambda (name &rest _)
+                 (push name modus-calls)
+                 nil)))
+      (should (equal (orgx-color 'red "red") "#a60000"))
+      (should-not modus-calls)
+      (should (equal (orgx-color 'unknown "dim gray") "dim gray"))
+      (should (equal modus-calls '(unknown))))))
+
 (provide 'orgx-global-test)
 ;;; orgx-global-test.el ends here

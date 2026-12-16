@@ -948,11 +948,20 @@ Activates `orgx-command-map' under \\`C-c o'."
   "Enable `orgx-agenda-minor-mode' in the current buffer."
   (orgx-agenda-minor-mode 1))
 
+(defcustom orgx-color-function nil
+  "Optional function called with a color symbol to resolve theme colors.
+When nil or returning nil, `orgx-color' falls back to
+`modus-themes-get-color-value' and then its FALLBACK argument."
+  :type '(choice (const :tag "Default" nil) function)
+  :group 'orgx)
+
 (defun orgx-color (name &optional fallback)
   "Resolve theme color for NAME, falling back to FALLBACK."
-  (if (fboundp 'modus-themes-get-color-value)
-      (or (funcall 'modus-themes-get-color-value name) fallback)
-    fallback))
+  (or (when (functionp orgx-color-function)
+        (funcall orgx-color-function name))
+      (when (fboundp 'modus-themes-get-color-value)
+        (funcall 'modus-themes-get-color-value name))
+      fallback))
 
 (defvar orgx-todo-keywords
   '((sequence "TODO(t)" "INPROGRESS(n!)" "BLOCKED(b!)" "HOLD(h!)" "|"
@@ -1213,6 +1222,7 @@ packages also extend."
   (advice-add 'orgx-capture-shell-toggle :before #'orgx--setup-capture-once)
   (advice-add 'org-agenda :before #'orgx--setup-agenda-once)
   (advice-add 'orgx-agenda-view :before #'orgx--setup-agenda-once)
+  (add-hook 'modus-themes-after-load-theme-hook #'orgx-refresh-todo-faces)
   (add-hook 'org-capture-mode-hook #'orgx--setup-capture-once)
   (add-hook 'org-agenda-mode-hook #'orgx--setup-agenda-once)
   (advice-add 'toc-org-insert-toc :around #'orgx--toc-bind-priorities)
@@ -1237,6 +1247,7 @@ packages also extend."
   (advice-remove 'orgx-capture-shell-toggle #'orgx--setup-capture-once)
   (advice-remove 'org-agenda #'orgx--setup-agenda-once)
   (advice-remove 'orgx-agenda-view #'orgx--setup-agenda-once)
+  (remove-hook 'modus-themes-after-load-theme-hook #'orgx-refresh-todo-faces)
   (remove-hook 'org-capture-mode-hook #'orgx--setup-capture-once)
   (remove-hook 'org-agenda-mode-hook #'orgx--setup-agenda-once)
   (advice-remove 'toc-org-insert-toc #'orgx--toc-bind-priorities)
