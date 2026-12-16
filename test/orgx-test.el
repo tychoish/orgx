@@ -1445,4 +1445,14 @@ and switches to the one selected via `annotated-completing-read'."
              "\\* Entry\n:PROPERTIES:\n:ID: e1\n:END:\n- \\[[^]]+\\] first\n  second\n\\'"
              (buffer-string)))))
 
+(ert-deftest orgx-skip-child-of-project-tag-group-test ()
+  "orgx-skip-child-of-project-tag skips children of GROUP headings."
+  (with-temp-buffer
+    (orgx-test--org-mode)
+    (insert "* TODO Repo Group :GROUP:\n** TODO Child Task\n")
+    (goto-char (point-min))
+    (forward-line 1)
+    (org-back-to-heading)
+    (should (orgx-skip-child-of-project-tag))))
+
 ;;; orgx-test.el ends here

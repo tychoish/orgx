@@ -93,7 +93,9 @@
   "Org-mode personal extensions."
   :group 'org)
 
-(defcustom orgx-project-tags '("PROJECT" "EPIC" "project" "task" "epic" "plan" "scope" "tracker")
+(defcustom orgx-project-tags
+  '("PROJECT" "EPIC" "GROUP" "project" "task" "epic" "group" "plan" "scope"
+    "tracker")
   "Tags that identify projects for skip functions.
 Matching against a heading's tags is case-insensitive, so casing here
 is cosmetic; both conventions are listed since real notes use either."
