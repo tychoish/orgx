@@ -103,5 +103,34 @@
           (should (equal some-var '(a))))
       (orgx-global--revert-settings))))
 
+(ert-deftest orgx-global-agenda-view-triggers-denote-setup-test ()
+  "Invoking `orgx-agenda-view' prepares Denote agenda commands."
+  (let ((was-on (bound-and-true-p orgx-global-mode))
+        (orgx-global-mode nil)
+        (orgx-global--initialized nil)
+        (orgx-global-warm-delay nil)
+        (org-agenda-custom-commands nil)
+        (prompted-candidates nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'orgx-global--ensure-setup)
+                   (lambda () (setq orgx-global--initialized t)))
+                  ((symbol-function 'orgx--setup-modules-once) #'ignore)
+                  ((symbol-function 'orgx-denote-setup-agenda-commands)
+                   (lambda ()
+                     (setq org-agenda-custom-commands
+                           '(("da" "Denote Agenda" todo "")))))
+                  ((symbol-function 'annotated-completing-read)
+                   (lambda (table &rest _)
+                     (setq prompted-candidates (mapcar #'car table))
+                     (cddr (car table))))
+                  ((symbol-function 'org-agenda) #'ignore))
+          (orgx-global-mode 1)
+          (orgx-agenda-view)
+          (should (seq-some (lambda (c) (string-prefix-p "da:" c))
+                            prompted-candidates)))
+      (orgx-global-mode -1)
+      (when was-on
+        (orgx-global-mode 1)))))
+
 (provide 'orgx-global-test)
 ;;; orgx-global-test.el ends here

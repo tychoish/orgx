@@ -597,6 +597,7 @@ command type, match string or filter function, overriding header, and
 file scope.  Candidates are grouped by file scope via
 `orgx--agenda-view-group'."
   (interactive)
+  (orgx--setup-agenda-once)
   (let* ((customs (seq-filter (lambda (e) (and (proper-list-p e) (stringp (cadr e))))
                               (or (and (boundp 'org-agenda-custom-commands) org-agenda-custom-commands) nil)))
          (all (append orgx-agenda-builtin-views customs))
@@ -1211,6 +1212,7 @@ packages also extend."
   (advice-add 'orgx-capture-shell-new :before #'orgx--setup-capture-once)
   (advice-add 'orgx-capture-shell-toggle :before #'orgx--setup-capture-once)
   (advice-add 'org-agenda :before #'orgx--setup-agenda-once)
+  (advice-add 'orgx-agenda-view :before #'orgx--setup-agenda-once)
   (add-hook 'org-capture-mode-hook #'orgx--setup-capture-once)
   (add-hook 'org-agenda-mode-hook #'orgx--setup-agenda-once)
   (advice-add 'toc-org-insert-toc :around #'orgx--toc-bind-priorities)
@@ -1234,6 +1236,7 @@ packages also extend."
   (advice-remove 'orgx-capture-shell-new #'orgx--setup-capture-once)
   (advice-remove 'orgx-capture-shell-toggle #'orgx--setup-capture-once)
   (advice-remove 'org-agenda #'orgx--setup-agenda-once)
+  (advice-remove 'orgx-agenda-view #'orgx--setup-agenda-once)
   (remove-hook 'org-capture-mode-hook #'orgx--setup-capture-once)
   (remove-hook 'org-agenda-mode-hook #'orgx--setup-agenda-once)
   (advice-remove 'toc-org-insert-toc #'orgx--toc-bind-priorities)

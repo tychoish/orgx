@@ -247,7 +247,8 @@ Other consumers (capture selectors, queues, MCP tools) read
     (orgx-global--ensure-setup)
     (orgx--setup-modules-once)
     (orgx--setup-agenda-once))
-  (advice-remove 'org-agenda #'orgx-global--before-agenda))
+  (advice-remove 'org-agenda #'orgx-global--before-agenda)
+  (advice-remove 'orgx-agenda-view #'orgx-global--before-agenda))
 
 ;;;###autoload
 (define-minor-mode orgx-global-mode
@@ -257,6 +258,7 @@ Other consumers (capture selectors, queues, MCP tools) read
       (progn
         (add-hook 'org-mode-hook #'orgx-global--org-mode-setup)
         (advice-add 'org-agenda :before #'orgx-global--before-agenda)
+        (advice-add 'orgx-agenda-view :before #'orgx-global--before-agenda)
         (advice-add 'org-capture :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture :before #'orgx-global--before-capture)
         (advice-add 'orgx-capture-shell :before #'orgx-global--before-capture)
@@ -275,6 +277,7 @@ Other consumers (capture selectors, queues, MCP tools) read
     (remove-hook 'org-mode-hook #'orgx-global--org-mode-setup)
     (remove-hook 'org-agenda-mode-hook #'orgx-global--agenda-mode-setup)
     (advice-remove 'org-agenda #'orgx-global--before-agenda)
+    (advice-remove 'orgx-agenda-view #'orgx-global--before-agenda)
     (advice-remove 'org-capture #'orgx-global--before-capture)
     (advice-remove 'orgx-capture #'orgx-global--before-capture)
     (advice-remove 'orgx-capture-shell #'orgx-global--before-capture)
