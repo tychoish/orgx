@@ -1455,4 +1455,64 @@ and switches to the one selected via `annotated-completing-read'."
     (org-back-to-heading)
     (should (orgx-skip-child-of-project-tag))))
 
+(ert-deftest orgx-agenda-for-subtree-drilldown-test ()
+  "Entering an EPIC or GROUP agenda item opens a focused subtree agenda."
+  (let ((file (make-temp-file "orgx-drill-" nil ".org"))
+        (agenda-bufs nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file
+            (insert "* TODO Repo Group :GROUP:\n"
+                    "** TODO [[https://example.com/1][PR One]] :EPIC:\n"
+                    "*** TODO Check A\n"
+                    "*** TODO Check B\n"
+                    "** TODO Plain PR\n"
+                    "* TODO Other Task\n"))
+          (let ((org-agenda-files (list file))
+                (org-agenda-skip-function-global #'orgx-skip-child-of-project-tag))
+            (org-todo-list)
+            (let ((top-buf (current-buffer)))
+              (push top-buf agenda-bufs)
+              (should (string-match-p "Repo Group" (buffer-string)))
+              (should (string-match-p "Other Task" (buffer-string)))
+              (should-not (string-match-p "PR One" (buffer-string)))
+              (should-not (string-match-p "Check A" (buffer-string)))
+              (goto-char (point-min))
+              (search-forward "Repo Group")
+              (beginning-of-line)
+              (orgx--ad-org-agenda-switch-to
+               (lambda (&rest _) (error "Should drill down, not call orig-fun")))
+              (let ((group-buf (current-buffer)))
+                (push group-buf agenda-bufs)
+                (should-not (eq group-buf top-buf))
+                (should-not (string-match-p "Other Task" (buffer-string)))
+                (should-not (string-match-p "^.*Repo Group.*:GROUP:" (buffer-string)))
+                (should (string-match-p "PR One" (buffer-string)))
+                (should (string-match-p "Plain PR" (buffer-string)))
+                (should-not (string-match-p "Check A" (buffer-string)))
+                (goto-char (point-min))
+                (search-forward "PR One")
+                (beginning-of-line)
+                (let ((orig-called nil)
+                      (current-prefix-arg '(4)))
+                  (orgx--ad-org-agenda-switch-to
+                   (lambda (&rest _) (setq orig-called t)))
+                  (should orig-called))
+                (orgx--ad-org-agenda-switch-to
+                 (lambda (&rest _) (error "Should drill down into EPIC")))
+                (let ((epic-buf (current-buffer)))
+                  (push epic-buf agenda-bufs)
+                  (should-not (eq epic-buf group-buf))
+                  (should (string-match-p "Check A" (buffer-string)))
+                  (should (string-match-p "Check B" (buffer-string)))
+                  (should-not (string-match-p "Plain PR" (buffer-string)))
+                  (should-not (string-match-p "^.*PR One.*:EPIC:" (buffer-string))))))))
+      (dolist (buf agenda-bufs)
+        (when (buffer-live-p buf)
+          (kill-buffer buf)))
+      (when-let* ((fbuf (find-buffer-visiting file)))
+        (kill-buffer fbuf))
+      (when (file-exists-p file)
+        (delete-file file)))))
+
 ;;; orgx-test.el ends here

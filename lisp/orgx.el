@@ -102,6 +102,12 @@ is cosmetic; both conventions are listed since real notes use either."
   :type '(repeat string)
   :group 'orgx)
 
+(defcustom orgx-agenda-drilldown-tags '("EPIC" "GROUP")
+  "Local heading tags that open a focused subtree agenda on `RET'.
+Tag comparison is case-insensitive."
+  :type '(repeat string)
+  :group 'orgx)
+
 ;;; Date formatting
 
 (defconst orgx-date-spec-datetime "<%Y-%02m-%02d %02H:%02M:%02S %Z>")
@@ -332,18 +338,45 @@ ALIST is passed to `display-buffer-same-window'."
 ORIG-FUN is `org-agenda-open-link', called with ARGS."
   (apply #'orgx--call-in-current-window orig-fun args))
 
+(defvar orgx--agenda-subtree-root nil
+  "Dynamic `(BUFFER . POS)' of the active subtree agenda root.")
+
+(defun orgx--agenda-entry-drilldown-marker ()
+  "Return the heading marker when the current agenda entry should drill down.
+An entry drills down when its heading carries a local tag matching
+`orgx-agenda-drilldown-tags'."
+  (when-let* ((marker (or (org-get-at-bol 'org-hd-marker)
+                          (org-get-at-bol 'org-marker)))
+              (buf (marker-buffer marker))
+              ((buffer-live-p buf)))
+    (with-current-buffer buf
+      (org-with-wide-buffer
+       (goto-char marker)
+       (when (ignore-errors (org-back-to-heading t) t)
+         (when (seq-intersection orgx-agenda-drilldown-tags
+                                 (org-get-tags nil t)
+                                 #'string-equal-ignore-case)
+           marker))))))
+
 (defun orgx--ad-org-agenda-switch-to (orig-fun &rest args)
-  "Follow link in current agenda entry when present, unless given a prefix arg.
-When called with a prefix argument (e.g. \\[universal-argument]), or when
-the current entry contains no link, call ORIG-FUN with ARGS to switch to
-the underlying Org heading.  Targets open in the current window."
+  "Drill down on drilldown tags or follow link in current agenda entry.
+When called without a prefix argument on an entry tagged with
+`orgx-agenda-drilldown-tags', open a subtree agenda with
+`orgx-agenda-for-subtree'.  Otherwise follow the entry's link if present,
+or call ORIG-FUN with ARGS (including when called with a prefix
+argument such as \\[universal-argument])."
   (interactive "P")
-  (if (and (derived-mode-p 'org-agenda-mode)
-           (not current-prefix-arg)
-           (orgx-agenda-entry-link))
-      (orgx--call-in-current-window
-       #'org-link-open-from-string (orgx-agenda-entry-link))
-    (apply #'orgx--call-in-current-window orig-fun args)))
+  (cond
+   ((or (not (derived-mode-p 'org-agenda-mode)) current-prefix-arg)
+    (apply #'orgx--call-in-current-window orig-fun args))
+   ((when-let* ((marker (orgx--agenda-entry-drilldown-marker)))
+      (orgx-agenda-for-subtree marker)
+      t))
+   ((orgx-agenda-entry-link)
+    (orgx--call-in-current-window
+     #'org-link-open-from-string (orgx-agenda-entry-link)))
+   (t
+    (apply #'orgx--call-in-current-window orig-fun args))))
 
 (defun orgx--ad-org-agenda-goto-mouse (orig-fun event)
   "Follow link at mouse click when present in an agenda buffer.
@@ -385,14 +418,25 @@ Otherwise call ORIG-FUN with EVENT.  Targets open in the current window."
 
 (defun orgx-skip-child-of-project-tag ()
   "Skip children of headings tagged with any element of `orgx-project-tags'.
-Tag comparison is case-insensitive."
-  (save-restriction
-    (widen)
-    (let (skip)
-      (while (and (not skip) (org-up-heading-safe))
-        (when (seq-intersection orgx-project-tags (org-get-tags nil t) #'string-equal-ignore-case)
-          (setq skip (save-excursion (org-end-of-subtree t) (point)))))
-      skip)))
+Tag comparison is case-insensitive.  When `orgx--agenda-subtree-root' is
+bound to `(BUFFER . POS)' for a focused subtree agenda, skip the root
+heading line itself and stop ancestor checks at POS so direct children
+remain visible while nested project subtrees stay hidden."
+  (let ((root-pos (and orgx--agenda-subtree-root
+                       (eq (current-buffer) (car orgx--agenda-subtree-root))
+                       (cdr orgx--agenda-subtree-root))))
+    (if (and root-pos (= (point) root-pos))
+        (line-end-position)
+      (save-restriction
+        (widen)
+        (let (skip)
+          (while (and (not skip)
+                      (org-up-heading-safe)
+                      (or (not root-pos) (> (point) root-pos)))
+            (when (seq-intersection orgx-project-tags (org-get-tags nil t)
+                                    #'string-equal-ignore-case)
+              (setq skip (save-excursion (org-end-of-subtree t) (point)))))
+          skip)))))
 
 (defun orgx-done-state-match ()
   "Return an `org-map-entries' match string for all completed todo states."
@@ -510,6 +554,62 @@ TODO-ONLY and INHERITED are passed to the agenda matcher."
   (interactive "fFile: ")
   (let ((org-agenda-files (list file)))
     (org-todo-list)))
+
+(defun orgx--agenda-subtree-redo (buffer pos buf-name)
+  "Rebuild subtree agenda in BUF-NAME rooted at POS in BUFFER."
+  (when (buffer-live-p buffer)
+    (let ((org-agenda-buffer-tmp-name buf-name))
+      (orgx-agenda-for-subtree (with-current-buffer buffer
+                                 (copy-marker pos))))))
+
+;;;###autoload
+(defun orgx-agenda-for-subtree (&optional marker)
+  "Show todo agenda restricted to the heading subtree at MARKER.
+When MARKER is nil, use the heading under point in `org-agenda-mode' or
+`org-mode'.  Direct children of the subtree are shown even when the root
+heading carries a project tag such as EPIC or GROUP."
+  (interactive)
+  (let ((target (or marker
+                    (and (derived-mode-p 'org-agenda-mode)
+                         (or (org-get-at-bol 'org-hd-marker)
+                             (org-get-at-bol 'org-marker)))
+                    (and (derived-mode-p 'org-mode)
+                         (point-marker)))))
+    (unless (and target (marker-buffer target) (buffer-live-p (marker-buffer target)))
+      (user-error "Not on an Org heading or agenda item"))
+    (let ((buf (marker-buffer target))
+          file root-pos root-end clean-title short-title)
+      (with-current-buffer buf
+        (org-with-wide-buffer
+         (goto-char target)
+         (org-back-to-heading t)
+         (setq file (or (buffer-file-name (buffer-base-buffer))
+                        (user-error "Subtree buffer has no backing file"))
+               root-pos (point)
+               root-end (save-excursion (org-end-of-subtree t t))
+               clean-title (string-trim
+                            (org-link-display-format
+                             (org-get-heading t t t t)))
+               short-title (truncate-string-to-width clean-title 48 nil nil "..."))))
+      (let* ((buf-name (or org-agenda-buffer-tmp-name
+                           (format "*Org Agenda: %s*" short-title)))
+             (org-agenda-buffer-tmp-name buf-name)
+             (org-agenda-files (list file))
+             (org-agenda-restrict buf)
+             (org-agenda-restrict-begin root-pos)
+             (org-agenda-restrict-end root-end)
+             (org-agenda-overriding-header (format "%s\n" clean-title))
+             (org-agenda-window-setup 'current-window)
+             (org-agenda-skip-function-global #'orgx-skip-child-of-project-tag)
+             (orgx--agenda-subtree-root (cons buf root-pos)))
+        (orgx--call-in-current-window #'org-todo-list)
+        (when-let* ((agenda-buf (get-buffer buf-name)))
+          (with-current-buffer agenda-buf
+            (let ((inhibit-read-only t))
+              (add-text-properties
+               (point-min) (point-max)
+               `(org-redo-cmd
+                 (orgx--agenda-subtree-redo ,buf ,root-pos ,buf-name))))))))))
 
 ;;; Human question workflow
 
