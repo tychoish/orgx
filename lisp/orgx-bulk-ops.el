@@ -46,6 +46,10 @@
 (declare-function org-archive--compute-location "org-archive")
 
 (declare-function org-block-todo-from-children-or-siblings-or-parent "org")
+(declare-function orgx-refile-agent--read-mode "orgx-refile-agent")
+(declare-function orgx-refile-agent--read-target "orgx-refile-agent")
+(declare-function orgx-refile-agent--read-action "orgx-refile-agent")
+(declare-function orgx-refile-agent-apply-step "orgx-refile-agent")
 
 ;;; Validation helpers (agent-supplied arguments are untrusted)
 
@@ -606,6 +610,75 @@ to the t entry (default \"CANCELED\")."
                (let ((fn (orgx-bulk-ops--json-get args 'function 'fn 'name)))
                  (list (if (stringp fn) (intern fn) fn))))
   :schema '((:name "function" :type "string" :description "Interactive or 0-arg Elisp function name")))
+
+;;; 12. `agent' (`a')
+
+(defun orgx-bulk-ops--read-agent-args ()
+  "Interactively read arguments for the `agent' bulk operation."
+  (require 'orgx-refile-agent)
+  (let* ((mode (orgx-refile-agent--read-mode))
+         (target (when (memq mode '(combine enqueue))
+                   (when-let* ((buf (cdr (orgx-refile-agent--read-target))))
+                     (buffer-name buf))))
+         (action (orgx-refile-agent--read-action)))
+    (list mode target action)))
+
+(defun orgx-bulk-ops--validate-agent (mode &optional target action)
+  "Return a problem string if agent batch arguments are invalid, or nil."
+  (let ((m (if (stringp mode) (intern mode) mode))
+        (act (if (stringp action) (intern action) action)))
+    (cond
+     ((not (memq m '(combine enqueue new-shell)))
+      (format "invalid agent mode %S" mode))
+     ((and target (not (stringp target)) (not (bufferp target)))
+      "agent target must be a buffer name string or nil")
+     ((and act (not (memq act '(keep mark remove ask))))
+      (format "invalid original-heading action %S" action))
+     ((and (hitl-plan-restricted-p) (eq m 'new-shell))
+      "new-shell batch mode is not allowed over MCP"))))
+
+(defun orgx-bulk-ops--apply-agent (mode &optional target action)
+  "Apply the `agent' bulk op with MODE, TARGET, and ACTION at point."
+  (require 'orgx-refile-agent)
+  (let ((m (if (stringp mode) (intern mode) mode))
+        (act (when action (if (stringp action) (intern action) action))))
+    (orgx-refile-agent-apply-step m target act)))
+
+(defun orgx-bulk-ops--describe-agent (mode &optional target action)
+  "Return a human-readable description for an `agent' bulk op."
+  (let ((m (if (stringp mode) (intern mode) mode)))
+    (concat (format "agent (%s)" m)
+            (when (memq m '(combine enqueue))
+              (format " -> %s" (or target "(unassigned queue)")))
+            (when action
+              (format " [%s]" action)))))
+
+(defun orgx-bulk-ops--agent-from-json (args)
+  "Parse JSON ARGS for the `agent' bulk op."
+  (let* ((raw-mode (or (orgx-bulk-ops--json-get args 'mode) "enqueue"))
+         (mode (if (stringp raw-mode) (intern raw-mode) raw-mode))
+         (target (orgx-bulk-ops--json-get args 'target 'buffer))
+         (raw-act (orgx-bulk-ops--json-get args 'action))
+         (act (when raw-act
+                (if (stringp raw-act) (intern raw-act) raw-act))))
+    (list mode target act)))
+
+(orgx-bulk-register-op 'agent
+  :key ?a
+  :label "agent"
+  :queueable t
+  :order-last t
+  :read-args #'orgx-bulk-ops--read-agent-args
+  :validate #'orgx-bulk-ops--validate-agent
+  :apply #'orgx-bulk-ops--apply-agent
+  :describe #'orgx-bulk-ops--describe-agent
+  :from-json #'orgx-bulk-ops--agent-from-json
+  :schema '((:name "mode" :type "string"
+             :description "Batch mode: combine, enqueue, or new-shell")
+            (:name "target" :type "string"
+             :description "Target agent-shell buffer name, or empty for unassigned")
+            (:name "action" :type "string"
+             :description "Original heading action: keep, mark, or remove")))
 
 (provide 'orgx-bulk-ops)
 ;;; orgx-bulk-ops.el ends here

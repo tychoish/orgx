@@ -42,6 +42,7 @@
 (declare-function orgx-denote-files "orgx-denote")
 (declare-function orgx-bulk-batch-read-scope "orgx-bulk-agenda")
 (declare-function orgx-bulk-review "orgx-bulk-buffer")
+(declare-function orgx-refile-agent-flush-batch-collector "orgx-refile-agent")
 
 ;; Domain functions implemented in `orgx-bulk-agenda'.
 (autoload 'orgx-bulk-batch-for-scope "orgx-bulk-agenda")
@@ -56,6 +57,8 @@
 (defvar org-inhibit-logging)
 (defvar org-inhibit-blocking)
 (defvar orgx-bulk--internal-marking nil)
+(defvar orgx-refile-agent--batch-collector)
+(defvar orgx-refile-agent--batch-config)
 (defvar denote-directory)
 (defvar enable-local-variables)
 (defvar enable-dir-local-variables)
@@ -676,6 +679,8 @@ none).  oab, bound buffer-locally in that buffer, calls back into
            (orgx-bulk--active-op op)
            (orgx-bulk--active-step-map step-map)
            (orgx-bulk--internal-marking t)
+           (orgx-refile-agent--batch-collector (list nil))
+           (orgx-refile-agent--batch-config nil)
            (quitted nil))
       (condition-case nil
           (with-current-buffer agenda-buf
@@ -705,6 +710,9 @@ none).  oab, bound buffer-locally in that buffer, calls back into
       (if (or quitted quit-flag)
           (progn (setq quit-flag nil)
                  (signal 'quit nil))
+        ;; Flush any combined `agent-shell' capture outside `without-display'.
+        (when (fboundp 'orgx-refile-agent-flush-batch-collector)
+          (orgx-refile-agent-flush-batch-collector))
         ;; Any step still `pending' after oab was skipped by oab (e.g. the
         ;; entry disappeared from the agenda buffer after a mid-run redo).
         (dolist (cell step-map)
