@@ -71,6 +71,21 @@ Signal an error carrying the handler's error message on failure."
     (should (equal (orgx-mcp-capture-target '("at"))
                    (list 'file (expand-file-name "~/org/agentic.org"))))))
 
+(ert-deftest orgx-mcp-capture-context-test ()
+  "Agents discover the actual targets instead of assuming filenames."
+  (let ((org-directory "/tmp/org")
+        (org-capture-templates
+         '(("att" "Quick" entry (file "quick.org") "")
+           ("aptt" "Needs plan" entry (file "candidates.org") "")
+           ("artt" "Plans" entry (file "plans.org") ""))))
+    (let ((context (orgx-mcp-test--call "org_capture_context" nil)))
+      (should (equal (plist-get (plist-get context :quick) :file)
+                     "/tmp/org/quick.org"))
+      (should (equal (plist-get (plist-get context :planning) :file)
+                     "/tmp/org/candidates.org"))
+      (should (equal (plist-get (plist-get context :plan) :file)
+                     "/tmp/org/plans.org")))))
+
 (ert-deftest orgx-mcp-capture-run-test ()
   (let ((f (make-temp-file "orgx-mcp-cap" nil ".org" "* Tasks\n")))
     (unwind-protect
@@ -143,6 +158,10 @@ Signal an error carrying the handler's error message on failure."
       (should (equal (plist-get (orgx-mcp-test--call "org_capture_task" '(:heading "TODO x"))
                                 :heading)
                      "TODO x"))
+      (orgx-mcp-test--call "org_capture_task" '(:heading "Plan this" :kind "planning"))
+      (should (equal (caar calls) '("aptt" "apt")))
+      (orgx-mcp-test--call "org_capture_task" '(:heading "Existing plan" :kind "plan"))
+      (should (equal (caar calls) '("artt" "art")))
       (let ((r (orgx-mcp-test--call "org_capture_journal" '(:heading "dear diary"))))
         (should (equal (plist-get r :heading) "dear diary"))
         (should (equal (plist-get r :target) "journal"))

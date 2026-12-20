@@ -42,6 +42,25 @@ Agent task placement in the standard set is controlled by
 settings for top-level tasks, then run
 =orgx-capture-setup-standard-templates= to refresh existing registrations.
 
+* Agent work destinations
+
+All agent work uses =orgx-capture-default-agent-file= (=agentic.org=)
+by default: quick tasks (=att= / =atq=), tasks needing a plan
+(=aptt= / =aptq=), and standing links to plans or trackers (=artt=).
+Optionally set =orgx-capture-default-agent-planning-file= or
+=orgx-capture-default-agent-plans-file= to split those roles into separate
+files; nil keeps each role in the main agent file.
+The next capture or context query
+refreshes generated templates when these settings change, while preserving
+explicit template overrides. Refresh standard templates to replace overrides.
+Planning candidates and standing links are captured at file level.
+
+Agents discover current destinations with =org_capture_context= and
+select =quick=, =planning=, or =plan= using =org_capture_task='s =kind=.
+Denote note creation and completion use the standing-link destination.
+The existing =df= agenda view lists notes with active work directly;
+the plan index stores links by stable Denote identifier, not title matching.
+
 * Overview
 
 =orgx= is a dual-stack monorepo providing structured Org mode extensions and tooling:

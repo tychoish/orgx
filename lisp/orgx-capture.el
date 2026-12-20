@@ -30,11 +30,15 @@
 (declare-function denote-journal-capture-timestamp "denote-journal-capture")
 (declare-function agent-shell-queue-capture-from-context "agent-shell-queue")
 (declare-function org-agenda-files "org")
+(declare-function org-capture-expand-file "org-capture" (file))
 
 (defvar org-capture-templates)
 (defvar org-capture-plist)
 (defvar org-stored-links)
 (defvar org-directory)
+(defvar org-agenda-files)
+(defvar orgx-capture--registered-templates nil
+  "Previous generated templates, used to preserve explicit user overrides.")
 
 (defgroup orgx-capture nil
   "Capture template DSL and registration for `orgx'."
@@ -59,6 +63,18 @@
 (defcustom orgx-capture-default-agent-file "agentic.org"
   "Default file name for agent task and journal capture templates."
   :type 'string
+  :group 'orgx-capture)
+
+(defcustom orgx-capture-default-agent-planning-file nil
+  "Optional separate file for tasks needing a plan.
+Nil uses `orgx-capture-default-agent-file'."
+  :type '(choice (const :tag "Use the agent file" nil) file)
+  :group 'orgx-capture)
+
+(defcustom orgx-capture-default-agent-plans-file nil
+  "Optional separate file for standing links to plans and trackers.
+Nil uses `orgx-capture-default-agent-file'."
+  :type '(choice (const :tag "Use the agent file" nil) file)
   :group 'orgx-capture)
 
 (defcustom orgx-capture-default-agent-tasks-headline "Tasks"
@@ -475,6 +491,19 @@ See `orgx-capture-register-file' for stock template specifications."
    :path orgx-capture-default-agent-file
    :key "a"
    :headline orgx-capture-default-agent-tasks-headline)
+  (seq-do
+   (lambda (spec)
+     (add-to-list 'org-capture-templates (list (car spec) (cadr spec)) t)
+     (let ((path (expand-file-name
+                  (or (caddr spec) orgx-capture-default-agent-file)
+                  org-directory)))
+       (orgx-capture-add-task-templates
+        :name (cadr spec) :key (car spec) :path path :headline nil)
+       (when (and (boundp 'org-agenda-files) (listp org-agenda-files)
+                  (file-exists-p path))
+         (add-to-list 'org-agenda-files path))))
+   `(("ap" "Needs a plan" ,orgx-capture-default-agent-planning-file)
+     ("ar" "Active plans" ,orgx-capture-default-agent-plans-file)))
   (orgx-capture-add-journal-templates
    :name "agentic"
    :path orgx-capture-default-agent-file
@@ -527,11 +556,26 @@ Denote integrations are picked up on the next capture."
   (let ((templates (let (org-capture-templates)
                      (orgx-capture-setup-standard-templates)
                      org-capture-templates)))
-    (seq-do (lambda (template)
-              (unless (assoc (car template) org-capture-templates)
-                (setq org-capture-templates
-                      (append org-capture-templates (list template)))))
-            templates)))
+    (seq-do
+     (lambda (template)
+       (let ((existing (assoc (car template) org-capture-templates)))
+         (cond
+          ((null existing)
+           (setq org-capture-templates
+                 (append org-capture-templates (list template))))
+          ((equal existing
+                  (assoc (car template) orgx-capture--registered-templates))
+           (setcdr existing (copy-tree (cdr template)))))))
+     templates)
+    (setq orgx-capture--registered-templates (copy-tree templates))))
+
+;;;###autoload
+(defun orgx-capture-plan-file ()
+  "Return the active-plan file from the current capture mapping."
+  (require 'org-capture)
+  (orgx-capture-register-templates)
+  (org-capture-expand-file
+   (cadr (nth 3 (assoc "artt" org-capture-templates)))))
 
 (provide 'orgx-capture)
 ;;; orgx-capture.el ends here

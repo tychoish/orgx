@@ -48,6 +48,56 @@
     (should (equal (assoc "n" org-capture-templates) '("n" "notes")))
     (should (equal (assoc "a" org-capture-templates) '("a" "agent")))))
 
+(ert-deftest orgx-capture-agent-roles-share-file-by-default-test ()
+  "Unset role destinations follow the main agent file, including renames."
+  (let ((org-capture-templates nil)
+        (orgx-capture--registered-templates nil)
+        (org-agenda-files nil)
+        (org-directory "/tmp/org")
+        (orgx-capture-default-agent-file "shared.org")
+        (orgx-capture-default-agent-planning-file nil)
+        (orgx-capture-default-agent-plans-file nil))
+    (orgx-capture-register-templates)
+    (should (equal (nth 3 (assoc "aptt" org-capture-templates))
+                   '(file "/tmp/org/shared.org")))
+    (should (equal (orgx-capture-plan-file) "/tmp/org/shared.org"))
+    (setq orgx-capture-default-agent-file "renamed.org")
+    (orgx-capture-register-templates)
+    (should (equal (orgx-capture-plan-file) "/tmp/org/renamed.org"))))
+
+(ert-deftest orgx-capture-agent-planning-files-test ()
+  "Planning candidates and active plan links have independent destinations."
+  (let ((org-capture-templates nil)
+        (org-agenda-files nil)
+        (org-directory "/tmp/org")
+        (orgx-capture-default-agent-planning-file "needs-plans.org")
+        (orgx-capture-default-agent-plans-file "open-plans.org"))
+    (orgx-capture-setup-standard-templates)
+    (should (equal (nth 3 (assoc "aptt" org-capture-templates))
+                   '(file "/tmp/org/needs-plans.org")))
+    (should (equal (nth 3 (assoc "artt" org-capture-templates))
+                   '(file "/tmp/org/open-plans.org")))
+    (should-not (member "/tmp/org/open-plans.org" org-agenda-files))
+    (should-not (member "/tmp/org/needs-plans.org" org-agenda-files))))
+
+(ert-deftest orgx-capture-refreshes-generated-plan-target-test ()
+  "Setting changes refresh generated targets while preserving user overrides."
+  (let ((org-capture-templates nil)
+        (orgx-capture--registered-templates nil)
+        (org-agenda-files nil)
+        (org-directory "/tmp/org")
+        (orgx-capture-default-agent-plans-file "old.org"))
+    (orgx-capture-register-templates)
+    (setq orgx-capture-default-agent-plans-file "new.org")
+    (orgx-capture-register-templates)
+    (should (equal (nth 3 (assoc "artt" org-capture-templates))
+                   '(file "/tmp/org/new.org")))
+    (setf (nth 3 (assoc "artt" org-capture-templates)) '(file "/tmp/custom.org"))
+    (setq orgx-capture-default-agent-plans-file "another.org")
+    (orgx-capture-register-templates)
+    (should (equal (nth 3 (assoc "artt" org-capture-templates))
+                   '(file "/tmp/custom.org")))))
+
 (ert-deftest orgx-capture-agent-file-only-test ()
   "Test agent task capture targeting file only when headline is nil."
   (let ((org-capture-templates nil)
@@ -57,6 +107,14 @@
     (orgx-capture-setup-standard-templates)
     (should (equal (nth 3 (assoc "att" org-capture-templates))
                    '(file "/tmp/org/agentic.org")))))
+
+(ert-deftest orgx-capture-plan-file-respects-template-test ()
+  "The shared plan-file resolver uses an explicit template override."
+  (let ((org-directory "/tmp/org")
+        (orgx-capture--registered-templates nil)
+        (org-capture-templates
+         '(("artt" "Custom" entry (file "override.org") "* TODO %?"))))
+    (should (equal (orgx-capture-plan-file) "/tmp/org/override.org"))))
 
 (ert-deftest orgx-capture-add-project-file-templates-test ()
   "Test project file template registration macro and helper."

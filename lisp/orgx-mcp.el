@@ -154,13 +154,39 @@ clocks in; ADD-TODO prefixes \"TODO \" when missing."
         (orgx-mcp-capture-run (orgx-mcp-capture-target keys) heading body))
       (list :status "ok" :target target-name :heading heading))))
 
+(mcpkit-register-tool 'org_capture_context 'orgx
+  :description "Discover configured quick-task, planning-inbox, and active-plan capture destinations. Use these roles instead of hardcoded files; Denote agenda df lists notes with active work."
+  :input-schema '(:type "object" :properties ())
+  (ignore args)
+  (orgx-capture-register-templates)
+  (let (context)
+    (seq-do
+     (lambda (spec)
+       (let ((target (orgx-mcp-capture-target (cdr spec))))
+         (setq context
+               (plist-put context (car spec)
+                          (list :file (orgx-mcp--target-file target)
+                                :target target)))))
+     '((:quick "att" "at")
+       (:planning "aptt" "apt")
+       (:plan "artt" "art" "att" "at")))
+    context))
+
 (mcpkit-register-tool 'org_capture_task 'orgx
-  :description "Capture a task heading and optional body to the Tasks section of agentic.org."
+  :description "Capture a task using the configured quick, planning (needs a plan), or plan (standing link) destination. Discover targets with org_capture_context."
   :input-schema '(:type "object"
                   :properties (:heading (:type "string" :description "Task heading (with or without TODO)")
-                               :body (:type "string" :description "Optional task body text"))
+                               :body (:type "string" :description "Optional task body text")
+                               :kind (:type "string" :enum ["quick" "planning" "plan"]
+                                      :description "Task role; defaults to quick"))
                   :required ["heading"])
-  (orgx-mcp--capture-tool args '("att" "at") "task" nil t))
+  (orgx-capture-register-templates)
+  (orgx-mcp--capture-tool
+   args (pcase (plist-get args :kind)
+          ("planning" '("aptt" "apt"))
+          ("plan" '("artt" "art"))
+          (_ '("att" "at")))
+   (or (plist-get args :kind) "task") nil t))
 
 (mcpkit-register-tool 'org_capture_journal 'orgx
   :description "Capture a journal entry heading and optional body to today's Journal datetree in agentic.org."
@@ -203,15 +229,15 @@ to its own cwd."
 
 ;;;###autoload
 (defun orgx-mcp-close-task (plan-file)
-  "Mark DONE the agentic.org TODO heading whose link points to PLAN-FILE.
+  "Mark DONE the plan-index TODO heading whose link points to PLAN-FILE.
 Matches on the denote ID in PLAN-FILE's name, so renaming the note does not
-break the match.  Return the agentic.org path if a heading was closed, else
+break the match.  Return the index path if a heading was closed, else
 nil (already closed, or never captured)."
   (let* ((base (file-name-nondirectory plan-file))
          (id (and (string-match "\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)" base)
                   (match-string 1 base)))
          (agentic-file (orgx-mcp--target-file
-                        (orgx-mcp-capture-target '("att" "at")))))
+                        (orgx-mcp-capture-target '("artt" "art" "att" "at")))))
     (unless id
       (user-error "Could not extract a denote ID from %S" plan-file))
     (with-current-buffer (find-file-noselect agentic-file)
