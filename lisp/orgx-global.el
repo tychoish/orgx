@@ -38,6 +38,9 @@
 (declare-function orgx-agenda-untagged-in-file "orgx")
 (declare-function orgx-agenda-for-file "orgx")
 (declare-function orgx-denote-agenda-todo-files "orgx-denote")
+(declare-function orgx-plan-dispatch-heading "orgx-plan-dispatch")
+(declare-function orgx-plan-dispatch-agenda "orgx-plan-dispatch")
+(declare-function orgx-plan-dispatch-sweep "orgx-plan-dispatch")
 (declare-function org-agenda "org-agenda")
 (declare-function org-agenda-kill-all-agenda-buffers "org-agenda")
 (declare-function org-capture "org-capture")
@@ -64,6 +67,9 @@
 (autoload 'orgx-agenda-files-reload "orgx" nil t)
 (autoload 'orgx-agenda-redo-all "orgx" nil t)
 (autoload 'orgx-denote-agenda-todo-files "orgx-denote" nil t)
+(autoload 'orgx-plan-dispatch-heading "orgx-plan-dispatch" nil t)
+(autoload 'orgx-plan-dispatch-agenda "orgx-plan-dispatch" nil t)
+(autoload 'orgx-plan-dispatch-sweep "orgx-plan-dispatch" nil t)
 (autoload 'org-agenda-kill-all-agenda-buffers "org-agenda" nil t)
 (autoload 'org-refile "org-refile" nil t)
 (autoload 'orgx-capture-shell-new "orgx-capture-shell" nil t)
@@ -142,12 +148,20 @@
   :doc "Agenda commands under C-c o a (orgx-mode)."
   "a" #'orgx-agenda-view
   "f" #'orgx-denote-agenda-todo-files
+  "p" #'orgx-plan-dispatch-agenda
   "o" #'orgx-agenda-files-open
   "r" #'orgx-agenda-files-reload
   "l" #'org-agenda
   "s" #'org-save-all-org-buffers
   "k" #'org-agenda-kill-all-agenda-buffers
   "g" #'orgx-agenda-redo-all)
+
+(defvar-keymap orgx-plan-map
+  :name "orgx-plan"
+  :doc "Plan dispatch commands under C-c o e (orgx-mode)."
+  "d" #'orgx-plan-dispatch-heading
+  "a" #'orgx-plan-dispatch-agenda
+  "s" #'orgx-plan-dispatch-sweep)
 
 (defvar-keymap orgx-command-map
   :name "org"
@@ -157,6 +171,7 @@
   "b" (cons "bulk" orgx-bulk-map)
   "c" orgx-capture-map
   "d" #'orgx-insert-date
+  "e" (cons "plan" orgx-plan-map)
   "f" orgx-archive-map
   "g" orgx-gist-map
   "h" #'consult-org-heading
