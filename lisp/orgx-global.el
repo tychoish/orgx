@@ -205,12 +205,23 @@
   "C-c o" orgx-command-map
   "M-o" #'orgx-capture-shell-toggle)
 
+(defun orgx-global--refresh-org-buffers ()
+  "Re-parse TODO keywords and options in every open Org buffer.
+Org reads `org-todo-keywords' inside `org-mode', so buffers opened before
+setup applied the managed settings, including the one that triggered it,
+would otherwise keep the default keywords."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (derived-mode-p 'org-mode)
+        (org-set-regexps-and-options)))))
+
 (defun orgx-global--ensure-setup (&rest _)
   "Initialize Orgx when an Org buffer, agenda, or capture is used."
   (unless orgx-global--initialized
     (require 'orgx)
     (unless orgx--setup-done
-      (orgx-setup))
+      (orgx-setup)
+      (orgx-global--refresh-org-buffers))
     (setq orgx-global--initialized t)))
 
 (defcustom orgx-global-warm-delay 2

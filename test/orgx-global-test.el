@@ -146,5 +146,59 @@
       (should (equal (orgx-color 'unknown "dim gray") "dim gray"))
       (should (equal modus-calls '(unknown))))))
 
+(ert-deftest orgx-first-org-buffer-gets-managed-todo-keywords-test ()
+  "The Org buffer that triggers setup is parsed with the managed keywords.
+Org parses keywords inside `org-mode', before `org-mode-hook' runs, so
+the first buffer would otherwise keep the default TODO and DONE."
+  (let ((orgx-global-mode t)
+        (orgx-global--initialized nil)
+        (orgx--setup-done nil)
+        (orgx-global--saved-settings nil)
+        (org-todo-keywords '((sequence "TODO" "|" "DONE")))
+        (org-mode-hook nil))
+    (cl-letf (((symbol-function 'orgx--setup-babel-once) #'ignore)
+              ((symbol-function 'orgx--setup-modules-once) #'ignore)
+              ((symbol-function 'orgx-mode-turn-on) #'ignore))
+      (add-hook 'org-mode-hook #'orgx-global--org-mode-setup)
+      (unwind-protect
+          (progn
+            (with-temp-buffer
+              (org-mode)
+              (should (member "INPROGRESS" org-todo-keywords-1))
+              (should (member "QUESTION" org-todo-keywords-1)))
+            (with-temp-buffer
+              (org-mode)
+              (should (member "INPROGRESS" org-todo-keywords-1))))
+        (orgx-global--revert-settings)))))
+
+(ert-deftest orgx-setup-refreshes-already-open-org-buffers-test ()
+  "Org buffers opened before setup are re-parsed with the managed keywords."
+  (let ((orgx-global-mode t)
+        (orgx-global--initialized nil)
+        (orgx--setup-done nil)
+        (orgx-global--saved-settings nil)
+        (org-todo-keywords '((sequence "TODO" "|" "DONE")))
+        (org-mode-hook nil)
+        (early (generate-new-buffer " *orgx-early*"))
+        (text (generate-new-buffer " *orgx-text*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer early (org-mode))
+          (should-not (member "INPROGRESS"
+                              (buffer-local-value 'org-todo-keywords-1 early)))
+          (cl-letf (((symbol-function 'orgx-setup)
+                     (lambda ()
+                       (orgx-global--apply-settings)
+                       (setq orgx--setup-done t))))
+            (orgx-global--ensure-setup))
+          (should (member "INPROGRESS"
+                          (buffer-local-value 'org-todo-keywords-1 early)))
+          (should (member "QUESTION"
+                          (buffer-local-value 'org-todo-keywords-1 early)))
+          (should-not (local-variable-p 'org-todo-keywords-1 text)))
+      (orgx-global--revert-settings)
+      (kill-buffer early)
+      (kill-buffer text))))
+
 (provide 'orgx-global-test)
 ;;; orgx-global-test.el ends here
