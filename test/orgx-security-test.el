@@ -81,9 +81,14 @@
             (hitl-plan-steps plan))))
 
 (defun orgx-sec-test--call (tool args)
-  (let ((outcome nil))
+  (let ((done-p nil)
+        (outcome nil)
+        (deadline (+ (float-time) 20.0)))
     (funcall (mcpkit-tool-handler (map-elt (mcpkit-service-tools orgx-mcp-service) tool))
-             args (lambda (err res) (setq outcome (cons err res))))
+             args (lambda (err res) (setq outcome (cons err res) done-p t)))
+    (while (and (not done-p) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    (unless done-p (error "Timed out waiting for tool `%s'" tool))
     (when (car outcome) (error "%s" (car outcome)))
     (cdr outcome)))
 

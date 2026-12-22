@@ -20,13 +20,22 @@
     (should (equal (orgx-mcp-provider) '(orgx)))
     (should (mcpkit-get-service 'orgx))))
 
-(defun orgx-mcp-test--call (tool args)
+(defun orgx-mcp-test--call (tool args &optional timeout)
   "Invoke registered TOOL's handler with ARGS and return its result.
+Waits up to TIMEOUT seconds for asynchronous callbacks.
 Signal an error carrying the handler's error message on failure."
   (let ((tool-obj (map-elt (mcpkit-service-tools orgx-mcp-service) tool))
-        (outcome nil))
+        (done-p nil)
+        (outcome nil)
+        (deadline (+ (float-time) (or timeout 20.0))))
     (funcall (mcpkit-tool-handler tool-obj) args
-             (lambda (err res) (setq outcome (cons err res))))
+             (lambda (err res)
+               (setq outcome (cons err res)
+                     done-p t)))
+    (while (and (not done-p) (< (float-time) deadline))
+      (accept-process-output nil 0.02))
+    (unless done-p
+      (error "Timed out waiting for tool `%s'" tool))
     (when (car outcome)
       (error "%s" (car outcome)))
     (cdr outcome)))
@@ -1220,6 +1229,109 @@ Signal an error carrying the handler's error message on failure."
         (when-let* ((b (find-buffer-visiting f)))
           (with-current-buffer b (set-buffer-modified-p nil))
           (kill-buffer b)))
+      (delete-directory dir t))))
+
+(ert-deftest orgx-mcp-execution-mode-metadata-test ()
+  "Verify `:async t' and `:blocking t' metadata on migrated orgx tools."
+  (let ((tools (mcpkit-service-tools orgx-mcp-service)))
+    (dolist (name '("org_lint_file" "bulk_plan_create"))
+      (let ((tool (map-elt tools name)))
+        (should tool)
+        (should (eq (mcpkit-tool-async tool) t))
+        (should-not (mcpkit-tool-blocking tool))
+        (should (eq (mcpkit-tool-execution-mode tool) 'async))))
+    (dolist (name '("bulk_plan_execute" "org_diff_block_status"))
+      (let ((tool (map-elt tools name)))
+        (should tool)
+        (should (eq (mcpkit-tool-blocking tool) t))
+        (should-not (mcpkit-tool-async tool))
+        (should (eq (mcpkit-tool-execution-mode tool) 'blocking))))))
+
+(ert-deftest orgx-mcp-lint-async-vs-unsaved-fallback-test ()
+  "`org_lint_file' uses async batch for saved files and sync for unsaved buffers."
+  (orgx-mcp-test--with-file file "* Heading\n[[#missing]]\n"
+    (let ((batch-calls 0)
+          (orig (symbol-function 'orgx-mcp--run-batch-elisp-async)))
+      (cl-letf (((symbol-function 'orgx-mcp--run-batch-elisp-async)
+                 (lambda (code cb &optional input)
+                   (cl-incf batch-calls)
+                   (funcall orig code cb input))))
+        ;; Saved buffer goes through async batch subprocess.
+        (let ((res (orgx-mcp-test--call "org_lint_file" (list :file file))))
+          (should-not (plist-get res :error))
+          (should (= batch-calls 1))
+          (should (= 1 (plist-get res :total))))
+        ;; Modified live buffer falls back to synchronous in-session lint.
+        (with-current-buffer (find-file-noselect file)
+          (goto-char (point-max))
+          (insert "[[#missing-2]]\n"))
+        (let ((res2 (orgx-mcp-test--call "org_lint_file" (list :file file))))
+          (should-not (plist-get res2 :error))
+          (should (= batch-calls 1))
+          (should (= 2 (plist-get res2 :total))))))))
+
+(ert-deftest orgx-mcp-bulk-plan-create-denote-async-test ()
+  "`bulk_plan_create' computes targets asynchronously for scope=\"denote\"."
+  (let* ((dir (make-temp-file "orgx-mcp-denote-" t))
+         (note (expand-file-name "20261201T120000--sample__plan.org" dir))
+         (orgx-bulk-directory (make-temp-file "orgx-mcp-bulk-denote-" t))
+         (denote-directory dir)
+         (orgx-bulk-mcp-allowed-files (list dir))
+         (org-todo-keywords '((sequence "TODO" "|" "DONE")))
+         (hitl-plan--store (make-hash-table :test #'equal))
+         (orgx-bulk-log-notes 'ignore)
+         (batch-calls 0)
+         (orig (symbol-function 'orgx-mcp--run-batch-elisp-async)))
+    (unwind-protect
+        (progn
+          (write-region "* TODO First task\n* DONE Second task\n" nil note)
+          (cl-letf (((symbol-function 'orgx-mcp--run-batch-elisp-async)
+                     (lambda (code cb &optional input)
+                       (cl-incf batch-calls)
+                       (funcall orig code cb input)))
+                    ((symbol-function 'denote-directories)
+                     (lambda () (list dir)))
+                    ((symbol-function 'display-buffer) #'ignore))
+            (let* ((res (orgx-mcp-test--call
+                         "bulk_plan_create"
+                         (list :scope "denote"
+                               :ops (vector '(:op "todo-state" :args (:state "DONE")))
+                               :show :json-false)))
+                   (plan (hitl-plan-get (plist-get res :plan_id))))
+              (should-not (plist-get res :error))
+              (should (= batch-calls 1))
+              (should plan)
+              (should (hitl-plan-origin-mcp-p plan))
+              (should (= 1 (plist-get (plist-get res :counts) :total))))))
+      (delete-directory dir t)
+      (delete-directory orgx-bulk-directory t))))
+
+(ert-deftest orgx-diff-resolve-denote-id-prefers-cache-test ()
+  "`orgx-diff--resolve-denote-id' uses fresh `denote-mcp--cache' without walking disk."
+  (let* ((dir (make-temp-file "orgx-diff-cache-" t))
+         (note (expand-file-name "20261201T120000--cached__note.org" dir))
+         (denote-directory dir)
+         (walked nil))
+    (unwind-protect
+        (progn
+          (write-region "#+title: Cached\n" nil note)
+          (cl-progv '(denote-mcp--cache)
+              (list (cons (list (cons dir 'fake-mtime))
+                          (list (list :id "20261201T120000" :path note))))
+            (cl-letf (((symbol-function 'denote-directories) (lambda () (list dir)))
+                      ((symbol-function 'denote-mcp--dir-key)
+                       (lambda (d) (list (cons d 'fake-mtime))))
+                      ((symbol-function 'denote-mcp--note-id)
+                       (lambda (n) (plist-get n :id)))
+                      ((symbol-function 'denote-mcp--note-path)
+                       (lambda (n) (plist-get n :path)))
+                      ((symbol-function 'directory-files-recursively)
+                       (lambda (&rest _)
+                         (setq walked t)
+                         nil)))
+              (should (equal (orgx-diff--resolve-denote-id "20261201T120000")
+                             (file-truename note)))
+              (should-not walked))))
       (delete-directory dir t))))
 
 ;;; orgx-mcp-test.el ends here
