@@ -215,8 +215,24 @@ it from being reused as a sticky agenda; all such buffers match
 (defconst orgx-bulk-agenda-buffer-regexp "\\` \\*Org Agenda(orgx-bulk"
   "Regexp matching the hidden agenda buffers orgx-bulk creates.")
 
-(defun orgx-bulk-batch-for-scope (scope)
+(defun orgx-bulk-agenda--visit-snapshots (files snapshots)
+  "In the batch worker, visit FILES with their captured SNAPSHOTS."
+  (when snapshots
+    (let ((create-lockfiles nil))
+      (seq-do
+       (lambda (file)
+         (when-let* ((snapshot (assoc (file-truename file) snapshots)))
+           (with-current-buffer (orgx-bulk--visit file)
+             (let ((inhibit-read-only t))
+               (erase-buffer)
+               (insert (cdr snapshot)))
+             (org-set-regexps-and-options)
+             (set-buffer-modified-p nil))))
+       files))))
+
+(cl-defun orgx-bulk-batch-for-scope (scope &optional (resolved-files nil resolved-p))
   "Build or reuse an agenda-buffer batch for SCOPE.
+When supplied, RESOLVED-FILES is the precomputed file list for a Denote scope.
 Returns `(AGENDA-BUFFER . TARGETS)' and sets buffer-local
 `orgx-bulk-batch-markers' in AGENDA-BUFFER.  Preserves global
 `org-agenda-bulk-marked-entries' so other sticky agendas are unaffected."
@@ -260,7 +276,9 @@ Returns `(AGENDA-BUFFER . TARGETS)' and sets buffer-local
                                               filtered))))
                   (setq-local orgx-bulk-batch-markers filtered)
                   (cons buf targets))))
-          (let* ((files (orgx-bulk-agenda--scope-files scope))
+          (let* ((files (if (and resolved-p (eq type 'denote-files))
+                            resolved-files
+                          (orgx-bulk-agenda--scope-files scope)))
                  (match (or (plist-get scope :match) "LEVEL>=1"))
                  (match-str (if (string-empty-p match) "LEVEL>=1" match))
                  (agenda-buf nil)

@@ -464,11 +464,33 @@ buffer is displayed without taking focus."
                 (buffer-modified-p buf)))
             files))
 
+(defun orgx-mcp--denote-buffer-snapshots (roots)
+  "Snapshot modified visiting Org buffers under ROOTS for a worker scan."
+  (let (snapshots)
+    (seq-do
+     (lambda (buffer)
+       (with-current-buffer buffer
+         (when (and buffer-file-name
+                    (buffer-modified-p)
+                    (string-suffix-p ".org" buffer-file-name)
+                    (seq-some (lambda (root)
+                                (and (stringp root)
+                                     (file-in-directory-p buffer-file-name root)))
+                              roots))
+           (save-restriction
+             (widen)
+             (push (cons (file-truename buffer-file-name)
+                         (buffer-substring-no-properties (point-min) (point-max)))
+                   snapshots)))))
+     (buffer-list))
+    snapshots))
+
 (defun orgx-mcp--create-async (args done)
   "Asynchronously create a plan for `bulk_plan_create' ARGS, calling DONE.
 For `scope=\"denote\"' and large file scans without unsaved open buffers,
 computes plan targets in an async batch subprocess and registers the plan
-in the main Emacs session on callback."
+in the main Emacs session on callback.  Denote scans use snapshots of
+unsaved visiting note buffers captured before dispatch."
   (let ((validation
          (hitl-plan-mcp--guard
            (let* ((hitl-plan-restricted t)
@@ -516,23 +538,25 @@ in the main Emacs session on callback."
                 (require 'orgx-bulk)
                 (require 'orgx-bulk-ops)
                 (require 'orgx-bulk-agenda)
-                (require 'orgx-denote)
                 (let* ((hitl-plan-restricted t)
                        (org-todo-keywords (plist-get input :todo-keywords))
                        (orgx-bulk-mcp-allowed-files (plist-get input :allowed-files))
                        (orgx-bulk-log-notes (plist-get input :log-notes-default))
-                       (denote-directory (car (plist-get input :denote-dirs)))
                        (roots (plist-get input :denote-dirs))
                        (scope (copy-sequence (plist-get input :scope)))
                        (files (if (eq (plist-get scope :type) 'denote-files)
                                   (seq-mapcat
                                    (lambda (d)
                                      (when (and (stringp d) (file-directory-p d))
-                                       (directory-files-recursively d "\\.org\\'")))
+                                       (seq-filter #'file-regular-p
+                                                   (directory-files-recursively d "\\.org\\'"))))
                                    roots)
                                 (plist-get scope :files))))
-                  (setq scope (plist-put scope :files files))
-                  (let* ((res (orgx-bulk-batch-for-scope scope))
+                  (when (eq (plist-get scope :type) 'denote-files)
+                    (orgx-bulk-agenda--visit-snapshots files (plist-get input :snapshots)))
+                  (let* ((res (if (eq (plist-get scope :type) 'denote-files)
+                                  (orgx-bulk-batch-for-scope scope files)
+                                (orgx-bulk-batch-for-scope scope)))
                          (buf (car res))
                          (targets (cdr res)))
                     (when (buffer-live-p buf)
@@ -576,7 +600,9 @@ in the main Emacs session on callback."
                    :todo-keywords org-todo-keywords
                    :allowed-files orgx-bulk-mcp-allowed-files
                    :log-notes-default orgx-bulk-log-notes
-                   :denote-dirs denote-dirs))))))))
+                   :denote-dirs denote-dirs
+                   :snapshots (when (eq scope-type 'denote-files)
+                                (orgx-mcp--denote-buffer-snapshots denote-dirs))))))))))
 
 (mcpkit-register-tool 'bulk_ops 'orgx
   :description "List registered orgx-bulk operations with their keys, queueability, and argument schemas."

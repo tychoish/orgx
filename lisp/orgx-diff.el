@@ -29,14 +29,8 @@
 (require 'subr-x)
 
 (defvar denote-directory)
-(defvar denote-get-path-by-id-function)
-(defvar denote-mcp--cache)
 (defvar org-done-keywords)
 (declare-function denote-directories "denote")
-(declare-function denote-get-path-by-id "denote" (id))
-(declare-function denote-mcp--dir-key "denote-mcp" (dir))
-(declare-function denote-mcp--note-id "denote-mcp" (note))
-(declare-function denote-mcp--note-path "denote-mcp" (note))
 (declare-function ediff-buffers "ediff")
 
 (defgroup orgx-diff nil
@@ -229,57 +223,23 @@ markers untouched and signals an error naming the hunk on miscounts."
   (and (stringp target)
        (string-match-p "\\`[0-9]\\{8\\}T[0-9]\\{6\\}\\'" target)))
 
-(defun orgx-diff--denote-cache-matches (id root)
-  "Return matching file paths for ID from warm `denote-mcp--cache' for ROOT.
-Returns a cons cell (HIT . MATCHES) where HIT is non-nil when the cache
-is fresh for ROOT (so no directory walk is needed)."
-  (when (and (bound-and-true-p denote-mcp--cache)
-             (fboundp 'denote-mcp--dir-key)
-             (fboundp 'denote-mcp--note-id)
-             (fboundp 'denote-mcp--note-path)
-             (equal (car denote-mcp--cache) (denote-mcp--dir-key root)))
-    (let (hits)
-      (dolist (note (cdr denote-mcp--cache))
-        (when (equal (denote-mcp--note-id note) id)
-          (let ((path (denote-mcp--note-path note)))
-            (when (and (stringp path) (file-regular-p path)
-                       (file-in-directory-p path root))
-              (push path hits)))))
-      (cons t hits))))
-
 (defun orgx-diff--resolve-denote-id (id)
-  "Resolve Denote identifier ID to a single file path under Denote directories.
-Prefers a fresh `denote-mcp--cache' or a custom `denote-get-path-by-id-function'
-before falling back to `directory-files-recursively'.  Signals `user-error'
-if zero or multiple files match."
+  "Resolve Denote identifier ID to a unique file across all Denote roots.
+Search every root, including files excluded from Denote's index.
+Signal `user-error' if zero or multiple files match."
   (let* ((roots (orgx-diff--denote-roots))
          (rx (concat "\\`" (regexp-quote id) "\\(?:==\\|--\\|__\\|\\.\\)"))
-         (matches nil)
-         (uncovered nil))
+         (matches nil))
     (unless roots
       (user-error "Cannot resolve Denote identifier %s: `denote-directory' is unset" id))
-    (dolist (root roots)
-      (when (and (stringp root) (file-directory-p root))
-        (if-let* ((cached (orgx-diff--denote-cache-matches id root)))
-            (setq matches (nconc (cdr cached) matches))
-          (push root uncovered))))
-    (when (and uncovered
-               (boundp 'denote-get-path-by-id-function)
-               (functionp denote-get-path-by-id-function)
-               (not (eq denote-get-path-by-id-function
-                        (and (fboundp 'denote-get-path-by-id)
-                             #'denote-get-path-by-id))))
-      (when-let* ((resolved (funcall denote-get-path-by-id-function id)))
-        (when (and (stringp resolved) (file-regular-p resolved)
-                   (seq-some (lambda (r) (file-in-directory-p resolved r))
-                             uncovered))
-          (push resolved matches)
-          (setq uncovered nil))))
-    (dolist (root uncovered)
-      (dolist (f (directory-files-recursively root ".*"))
-        (when (and (file-regular-p f)
-                   (string-match-p rx (file-name-nondirectory f)))
-          (push f matches))))
+    (seq-do
+     (lambda (root)
+       (when (and (stringp root) (file-directory-p root))
+         (seq-do (lambda (file)
+                   (when (file-regular-p file)
+                     (push file matches)))
+                 (directory-files-recursively root rx))))
+     roots)
     (setq matches (seq-uniq (mapcar #'file-truename matches) #'equal))
     (cond
      ((null matches)
