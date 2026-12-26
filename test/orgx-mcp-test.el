@@ -1386,4 +1386,166 @@ Signal an error carrying the handler's error message on failure."
       (delete-directory first t)
       (delete-directory second t))))
 
+(ert-deftest orgx-mcp-characterize-batch-elisp-roundtrips-test ()
+  "Characterize real batch execution, nil, Unicode, errors, and cleanup."
+  (let* ((tmp (make-temp-file "orgx-batch-char-" t))
+         (temporary-file-directory tmp)
+         (run (lambda (form &optional input)
+                (let (res done-p)
+                  (orgx-mcp--run-batch-elisp-async
+                   form (lambda (err val) (setq res (list err val) done-p t))
+                   input)
+                  (let ((deadline (+ (float-time) 10)))
+                    (while (and (not done-p) (< (float-time) deadline))
+                      (accept-process-output nil 0.02)))
+                  (unless done-p (ert-fail "batch worker timed out"))
+                  res))))
+    (unwind-protect
+        (progn
+          (let ((ok (funcall run '(list (emacs-pid) (plist-get input :text) nil)
+                             '(:text "naïve λ"))))
+            (should-not (car ok))
+            (should (/= (nth 0 (cadr ok)) (emacs-pid)))
+            (should (equal (nth 1 (cadr ok)) "naïve λ"))
+            (should-not (nth 2 (cadr ok))))
+          (should (equal (funcall run 'nil) '(nil nil)))
+          (let ((child-err (funcall run '(error "orgx child boom"))))
+            (should (equal (car child-err) "orgx child boom"))
+            (should-not (cadr child-err)))
+          (let ((exit-err (funcall run '(kill-emacs 2))))
+            (should (string-match-p "code 2" (car exit-err)))
+            (should-not (cadr exit-err)))
+          (should-not (directory-files tmp nil "\\`orgx-mcp-")))
+      (delete-directory tmp t))))
+
+(ert-deftest orgx-mcp-characterize-bulk-plan-create-config-and-errors-test ()
+  "Characterize custom TODO states, empty/multi roots, and worker errors."
+  (let* ((root1 (make-temp-file "orgx-char-r1-" t))
+         (root2 (make-temp-file "orgx-char-r2-" t))
+         (empty (make-temp-file "orgx-char-empty-" t))
+         (orgx-bulk-directory (make-temp-file "orgx-char-bulk-" t))
+         (orgx-bulk-mcp-allowed-files (list root1 root2 empty))
+         (org-todo-keywords '((sequence "BACKLOG" "ACTIVE" "|" "SHIPPED")))
+         (hitl-plan--store (make-hash-table :test #'equal))
+         (orgx-bulk-log-notes 'ignore))
+    (unwind-protect
+        (progn
+          (write-region "* BACKLOG One\n* SHIPPED Two\n" nil
+                        (expand-file-name "20261201T120000--one.org" root1))
+          (write-region "* ACTIVE Three\n" nil
+                        (expand-file-name "20261201T120001--three.org" root2))
+          (cl-letf (((symbol-function 'display-buffer) #'ignore))
+            ;; Empty denote root yields zero targets without error.
+            (cl-letf (((symbol-function 'denote-directories) (lambda () (list empty))))
+              (let ((res (orgx-mcp-test--call
+                          "bulk_plan_create"
+                          (list :scope "denote"
+                                :ops (vector '(:op "todo-state" :args (:state "SHIPPED")))
+                                :show :json-false))))
+                (should-not (plist-get res :error))
+                (should (= 0 (plist-get (plist-get res :counts) :total)))))
+            ;; Multiple roots + custom TODO states transfer to real batch worker.
+            (cl-letf (((symbol-function 'denote-directories) (lambda () (list root1 root2))))
+              (let* ((res (orgx-mcp-test--call
+                           "bulk_plan_create"
+                           (list :scope "denote"
+                                 :ops (vector '(:op "todo-state" :args (:state "SHIPPED")))
+                                 :show :json-false)))
+                     (plan (hitl-plan-get (plist-get res :plan_id)))
+                     (headings (sort (seq-map (lambda (s)
+                                                (plist-get (hitl-plan-step-target s) :heading))
+                                              (hitl-plan-steps plan))
+                                     #'string<)))
+                (should-not (plist-get res :error))
+                (should (equal headings '("One" "Three")))))
+            ;; Worker error propagates as (:error MSG).
+            (cl-letf (((symbol-function 'denote-directories) (lambda () (list root1)))
+                      ((symbol-function 'orgx-mcp--run-batch-elisp-async)
+                       (lambda (_code cb &optional _input)
+                         (funcall cb "worker failed" nil))))
+              (let ((res (orgx-mcp-test--call
+                          "bulk_plan_create"
+                          (list :scope "denote"
+                                :ops (vector '(:op "todo-state" :args (:state "SHIPPED")))
+                                :show :json-false))))
+                (should (equal (plist-get res :error) "worker failed"))))
+            ;; Sync and async reject invalid ops identically.
+            (let ((bad-args (list :scope "files" :files [] :ops [] :show :json-false)))
+              (should (stringp (plist-get (orgx-mcp--create bad-args) :error)))
+              (should (stringp (plist-get (orgx-mcp-test--call "bulk_plan_create" bad-args)
+                                          :error))))))
+      (delete-directory root1 t)
+      (delete-directory root2 t)
+      (delete-directory empty t)
+      (delete-directory orgx-bulk-directory t))))
+
+;; Cancellation and sync/async parity.
+
+(ert-deftest orgx-mcp-batch-elisp-cancel-test ()
+  "Cancelling the MCP task kills the child and suppresses the callback."
+  (let* ((cancel nil)
+         (called nil)
+         (tmp (make-temp-file "orgx-batch-cancel-" t))
+         (temporary-file-directory tmp))
+    (unwind-protect
+        (cl-letf (((symbol-function 'mcpkit-on-cancel)
+                   (lambda (fn) (setq cancel fn))))
+          (let* ((job (orgx-mcp--run-batch-elisp-async
+                       '(sleep-for 30) (lambda (&rest _) (setq called t))))
+                 (proc (sprite-worker-job-process job)))
+            (should (sprite-worker-job-live-p job))
+            (should (functionp cancel))
+            (funcall cancel)
+            (accept-process-output nil 0.1)
+            (should-not (process-live-p proc))
+            (should-not called)
+            (should-not (sprite-worker-job-live-p job))
+            (should-not (directory-files tmp nil "\\`orgx-mcp-"))))
+      (delete-directory tmp t))))
+
+(ert-deftest orgx-mcp-bulk-plan-sync-async-parity-test ()
+  "Sync and async creation reject bad requests identically and agree on plans."
+  (let* ((dir (make-temp-file "orgx-parity-" t))
+         (file (expand-file-name "a.org" dir))
+         (orgx-bulk-directory (make-temp-file "orgx-parity-bulk-" t))
+         (orgx-bulk-mcp-allowed-files (list dir))
+         (org-todo-keywords '((sequence "TODO" "|" "DONE")))
+         (hitl-plan--store (make-hash-table :test #'equal))
+         (orgx-bulk-log-notes 'ignore)
+         (ops (vector '(:op "todo-state" :args (:state "DONE"))))
+         (run-async
+          (lambda (args)
+            (let (res)
+              (orgx-mcp--create-async args (lambda (_e v) (setq res v)))
+              (let ((deadline (+ (float-time) 15)))
+                (while (and (not res) (< (float-time) deadline))
+                  (accept-process-output nil 0.02)))
+              res))))
+    (unwind-protect
+        (progn
+          (write-region "* TODO One\n* TODO Two\n" nil file)
+          (dolist (bad (list (list :scope "files" :files (vector file)
+                                   :ops (vector))
+                             (list :scope "bogus" :ops ops)
+                             (list :scope "files" :files (vector file)
+                                   :ops ops :log_notes "one")))
+            (let ((sync (orgx-mcp--create bad))
+                  (async (funcall run-async bad)))
+              (should (plist-get sync :error))
+              (should (equal (plist-get sync :error)
+                             (plist-get async :error)))))
+          (cl-letf (((symbol-function 'display-buffer) #'ignore))
+            (let* ((args (list :scope "files" :files (vector file)
+                               :ops ops :show :json-false))
+                   (sync (orgx-mcp--create args))
+                   (async (let ((orgx-mcp-async-scan-threshold 1))
+                            (funcall run-async args))))
+              (should-not (plist-get sync :error))
+              (should-not (plist-get async :error))
+              (should (equal (plist-get sync :counts)
+                             (plist-get async :counts)))
+              (should (= 2 (plist-get (plist-get async :counts) :total))))))
+      (delete-directory dir t)
+      (delete-directory orgx-bulk-directory t))))
+
 ;;; orgx-mcp-test.el ends here

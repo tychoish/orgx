@@ -34,6 +34,7 @@
 (require 'logx)
 (require 'org-capture)
 (require 'mcpkit)
+(require 'sprite-worker)
 (require 'hitl-plan)
 (require 'hitl-plan-mcp)
 (require 'orgx)
@@ -50,6 +51,7 @@
 (defvar denote-directory)
 (defvar org-todo-keywords)
 (declare-function denote-directories "denote")
+(declare-function mcpkit-on-cancel "mcpkit-tasks" (fn))
 
 (defcustom orgx-mcp-async-scan-threshold 5
   "File count at or above which `bulk_plan_create' scans asynchronously.
@@ -67,106 +69,37 @@
 
 ;;; Async batch helper
 
-(defun orgx-mcp--write-sexp-file (file data)
-  "Write Lisp object DATA to FILE in UTF-8 without truncation."
-  (with-temp-file file
-    (let ((print-length nil)
-          (print-level nil)
-          (print-quoted t)
-          (coding-system-for-write 'utf-8-unix))
-      (prin1 data (current-buffer)))))
-
-(defun orgx-mcp--read-sexp-file (file)
-  "Read and return one Lisp object from UTF-8 FILE."
-  (with-temp-buffer
-    (let ((coding-system-for-read 'utf-8-unix))
-      (insert-file-contents file))
-    (goto-char (point-min))
-    (read (current-buffer))))
+(defun orgx-mcp--batch-outcome-error (outcome)
+  "Return an error string describing failed worker OUTCOME."
+  (or (plist-get outcome :error)
+      (format "Batch process failed (%s%s)"
+              (plist-get outcome :status)
+              (if-let* ((code (plist-get outcome :exit-code)))
+                  (format ", exit %s" code)
+                ""))))
 
 (defun orgx-mcp--run-batch-elisp-async (code callback &optional input-data)
   "Evaluate CODE asynchronously in a fresh `emacs -Q --batch' process.
 CODE is evaluated with `input' bound to INPUT-DATA and the parent's
-`load-path' installed.  CALLBACK receives (ERR RESULT)."
-  (let* ((emacs-bin (expand-file-name invocation-name invocation-directory))
-         (script-file (make-temp-file "orgx-mcp-script-" nil ".el"))
-         (input-file (make-temp-file "orgx-mcp-in-" nil ".eld"))
-         (output-file (make-temp-file "orgx-mcp-out-" nil ".eld"))
-         (err-buf (generate-new-buffer " *orgx-mcp-err*"))
-         (dirs (seq-filter (lambda (d) (and (stringp d) (file-directory-p d)))
-                           load-path))
-         (finished nil)
-         (cleanup (lambda ()
-                    (when-let* ((eproc (and (buffer-live-p err-buf)
-                                            (get-buffer-process err-buf))))
-                      (ignore-errors (delete-process eproc)))
-                    (when (buffer-live-p err-buf) (kill-buffer err-buf))
-                    (dolist (f (list script-file input-file output-file))
-                      (when (and f (file-exists-p f))
-                        (ignore-errors (delete-file f)))))))
-    (condition-case err
-        (progn
-          (orgx-mcp--write-sexp-file input-file input-data)
-          (with-temp-file script-file
-            (let ((print-length nil)
-                  (print-level nil)
-                  (coding-system-for-write 'utf-8-unix))
-              (prin1
-               `(progn
-                  (setq load-path (append ',dirs load-path)
-                        coding-system-for-read 'utf-8-unix
-                        coding-system-for-write 'utf-8-unix
-                        enable-local-variables nil
-                        enable-dir-local-variables nil)
-                  (let* ((input (with-temp-buffer
-                                  (insert-file-contents ,input-file)
-                                  (goto-char (point-min))
-                                  (read (current-buffer))))
-                         (res (condition-case e
-                                  (list :ok ,code)
-                                (error (list :err (error-message-string e))))))
-                    (with-temp-file ,output-file
-                      (let ((print-length nil)
-                            (print-level nil))
-                        (prin1 res (current-buffer))))))
-               (current-buffer))))
-          (make-process
-           :name "orgx-mcp-batch"
-           :command (list emacs-bin "-Q" "--batch" "-l" script-file)
-           :stderr err-buf
-           :connection-type 'pipe
-           :coding 'utf-8-unix
-           :noquery t
-           :sentinel
-           (lambda (proc _event)
-             (when (and (not finished)
-                        (memq (process-status proc) '(exit signal)))
-               (setq finished t)
-               (let ((status (process-exit-status proc))
-                     (stderr (if (buffer-live-p err-buf)
-                                 (with-current-buffer err-buf (buffer-string))
-                               ""))
-                     payload read-err)
-                 (if (and (zerop status) (file-exists-p output-file)
-                          (> (file-attribute-size (file-attributes output-file)) 0))
-                     (condition-case rerr
-                         (setq payload (orgx-mcp--read-sexp-file output-file))
-                       (error (setq read-err (error-message-string rerr))))
-                   (setq read-err
-                         (format "Batch process failed (exit %s)%s"
-                                 status
-                                 (if (string-empty-p (string-trim stderr))
-                                     ""
-                                   (concat ": " (string-trim stderr))))))
-                 (funcall cleanup)
-                 (cond
-                  (read-err (funcall callback read-err nil))
-                  ((plist-member payload :err)
-                   (funcall callback (plist-get payload :err) nil))
-                  (t (funcall callback nil (plist-get payload :ok)))))))))
-      (error
-       (funcall cleanup)
-       (funcall callback (error-message-string err) nil)))))
+`load-path' installed.  CALLBACK receives (ERR RESULT): (nil VALUE) on
+success and (MESSAGE nil) otherwise.  Return the `sprite-worker-job'; it is
+cancelled when the calling MCP task is cancelled."
+  (let ((job (sprite-worker-run-async
+              code
+              (lambda (outcome)
+                (if (eq (plist-get outcome :status) 'ok)
+                    (funcall callback nil (plist-get outcome :value))
+                  (funcall callback (orgx-mcp--batch-outcome-error outcome)
+                           nil)))
+              :name "orgx-mcp-batch"
+              :load-path (seq-filter
+                          (lambda (d) (and (stringp d) (file-directory-p d)))
+                          load-path)
+              :input input-data
+              :inhibit-local-variables t
+              :catch-errors t)))
+    (mcpkit-on-cancel (lambda () (sprite-worker-cancel job)))
+    job))
 
 ;;; Capture
 
@@ -432,15 +365,83 @@ Unlike `orgx-mcp--build-scope', does not walk `denote-directories'."
       (message "orgx: plan %s awaits your review in %s"
                (hitl-plan-id plan) (buffer-name buf)))))
 
+(defun orgx-mcp--validate-bulk-plan-request (args)
+  "Validate `bulk_plan_create' ARGS; return a request plist or (:error MSG).
+The request plist has :scope, :ops (parsed), :log-notes and :note.  Both
+the sync and async creation paths enforce this policy."
+  (hitl-plan-mcp--guard
+    (let* ((hitl-plan-restricted t)
+           (scope (orgx-mcp--parse-scope-spec args))
+           (note (or (plist-get args :message) (plist-get args :note)))
+           (checked (hitl-plan-mcp--validate-create-args
+                     (list :ops (plist-get args :ops)
+                           :description (or (plist-get args :description) note)
+                           :note note)))
+           (raw-ops (cadr checked))
+           (log-notes (hitl-plan-mcp--parse-log-notes
+                       (plist-get args :log_notes))))
+      (unless raw-ops
+        (error "At least one operation in `ops' is required"))
+      (when (and (eq log-notes 'one) (null note))
+        (error "`note' is required when log_notes is `one'"))
+      (list :scope scope
+            :ops (seq-map (lambda (e) (hitl-plan-mcp--parse-op 'org-agenda e))
+                          raw-ops)
+            :log-notes log-notes
+            :note note))))
+
+(defun orgx-mcp--publish-bulk-plan (args request data show)
+  "Create and publish a plan from worker DATA for validated REQUEST.
+ARGS are the original tool arguments.  DATA has :files and :targets.
+When SHOW is non-nil display the review buffer.  Return the plan
+summary, or an (:error MESSAGE) plist."
+  (hitl-plan-mcp--guard
+    (let* ((hitl-plan-restricted t)
+           (ops (plist-get request :ops))
+           (msg (plist-get request :note))
+           (log-notes (plist-get request :log-notes))
+           (targets (plist-get data :targets))
+           (final-scope (plist-put (copy-sequence (plist-get request :scope))
+                                   :files (plist-get data :files))))
+      (seq-do (lambda (tgt) (orgx-bulk--check-file (plist-get tgt :file)))
+              targets)
+      (hitl-plan-mcp--check-count (* (length targets) (length ops)))
+      (let ((plan (hitl-plan-create
+                   :domain 'org-agenda
+                   :targets targets
+                   :ops ops
+                   :execution 'bulk
+                   :scope final-scope
+                   :directory (hitl-plan-mcp--directory
+                               (list :domain "org-agenda"))
+                   :metadata (list :origin 'mcp)
+                   :description
+                   (or (plist-get args :description)
+                       msg
+                       (format "MCP plan (%s)"
+                               (mapconcat
+                                (lambda (o)
+                                  (hitl-plan-describe-op 'org-agenda o))
+                                ops ", ")))
+                   :log-notes log-notes
+                   :note (when (eq log-notes 'one) msg))))
+        (when show
+          (orgx-mcp--display-review-buffer plan))
+        (hitl-plan-summary plan nil t)))))
+
 (defun orgx-mcp--create (args)
   "Create a plan for `bulk_plan_create' ARGS through `hitl-plan-mcp-create'.
 The `org-agenda' domain stores the plan in `orgx-bulk-directory' and, like
 plans made by `orgx-bulk-create-plan', skips steps whose target is already
 in the requested state.  Like every MCP handler it returns (:error MESSAGE)
 rather than signalling.  The plan is origin `mcp' (untrusted); its review
-buffer is displayed without taking focus."
+buffer is displayed without taking focus.  The request is first checked
+by `orgx-mcp--validate-bulk-plan-request', as on the async path."
   (hitl-plan-mcp--guard
-    (let* ((msg (or (plist-get args :message) (plist-get args :note)))
+    (let* ((request (orgx-mcp--validate-bulk-plan-request args))
+           (_ (when-let* ((err (plist-get request :error)))
+                (error "%s" err)))
+           (msg (or (plist-get args :message) (plist-get args :note)))
            (show (hitl-plan-mcp-show-p args))
            (result
             (hitl-plan-mcp-create
@@ -491,25 +492,7 @@ For `scope=\"denote\"' and large file scans without unsaved open buffers,
 computes plan targets in an async batch subprocess and registers the plan
 in the main Emacs session on callback.  Denote scans use snapshots of
 unsaved visiting note buffers captured before dispatch."
-  (let ((validation
-         (hitl-plan-mcp--guard
-           (let* ((hitl-plan-restricted t)
-                  (scope (orgx-mcp--parse-scope-spec args))
-                  (checked (hitl-plan-mcp--validate-create-args
-                            (list :ops (plist-get args :ops)
-                                  :description (or (plist-get args :description)
-                                                   (plist-get args :message)
-                                                   (plist-get args :note))
-                                  :note (or (plist-get args :message)
-                                            (plist-get args :note)))))
-                  (raw-ops (cadr checked))
-                  (log-notes (hitl-plan-mcp--parse-log-notes (plist-get args :log_notes)))
-                  (_ (unless raw-ops (error "At least one operation in `ops' is required")))
-                  (ops (mapcar (lambda (e) (hitl-plan-mcp--parse-op 'org-agenda e)) raw-ops))
-                  (note (or (plist-get args :message) (plist-get args :note))))
-             (when (and (eq log-notes 'one) (null note))
-               (error "`note' is required when log_notes is `one'"))
-             (list :scope scope :ops ops :log-notes log-notes :note note)))))
+  (let ((validation (orgx-mcp--validate-bulk-plan-request args)))
     (if (plist-get validation :error)
         (funcall done nil validation)
       (let* ((scope (plist-get validation :scope))
@@ -521,10 +504,7 @@ unsaved visiting note buffers captured before dispatch."
                                  (not (orgx-mcp--scope-modified-buffer-p scope-files))))))
         (if (not use-async)
             (funcall done nil (orgx-mcp--create args))
-          (let ((msg (plist-get validation :note))
-                (ops (plist-get validation :ops))
-                (log-notes (plist-get validation :log-notes))
-                (show (hitl-plan-mcp-show-p args))
+          (let ((show (hitl-plan-mcp-show-p args))
                 (denote-dirs (cond
                               ((and (fboundp 'denote-directories)
                                     (ignore-errors (denote-directories))))
@@ -567,35 +547,8 @@ unsaved visiting note buffers captured before dispatch."
                (if err
                    (funcall done nil (list :error err))
                  (funcall done nil
-                          (hitl-plan-mcp--guard
-                            (let* ((hitl-plan-restricted t)
-                                   (targets (plist-get data :targets))
-                                   (files (plist-get data :files))
-                                   (final-scope (plist-put (copy-sequence scope) :files files)))
-                              (dolist (tgt targets)
-                                (orgx-bulk--check-file (plist-get tgt :file)))
-                              (hitl-plan-mcp--check-count (* (length targets) (length ops)))
-                              (let ((plan (hitl-plan-create
-                                           :domain 'org-agenda
-                                           :targets targets
-                                           :ops ops
-                                           :execution 'bulk
-                                           :scope final-scope
-                                           :directory (hitl-plan-mcp--directory
-                                                       (list :domain "org-agenda"))
-                                           :metadata (list :origin 'mcp)
-                                           :description (or (plist-get args :description)
-                                                            msg
-                                                            (format "MCP plan (%s)"
-                                                                    (mapconcat
-                                                                     (lambda (o)
-                                                                       (hitl-plan-describe-op 'org-agenda o))
-                                                                     ops ", ")))
-                                           :log-notes log-notes
-                                           :note (when (eq log-notes 'one) msg))))
-                                (when show
-                                  (orgx-mcp--display-review-buffer plan))
-                                (hitl-plan-summary plan nil t)))))))
+                          (orgx-mcp--publish-bulk-plan
+                           args validation data show))))
              (list :scope scope
                    :todo-keywords org-todo-keywords
                    :allowed-files orgx-bulk-mcp-allowed-files
