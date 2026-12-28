@@ -150,6 +150,7 @@ Signal an error carrying the handler's error message on failure."
                          "bulk_ops" "bulk_plan_create" "bulk_plan_list"
                          "bulk_plan_status" "bulk_plan_discard" "bulk_plan_execute"
                          "org_heading_get" "org_heading_set_property"
+                         "org_link_source_plan"
                          "org_heading_set_todo" "org_heading_append_note"
                          "org_fill_file" "org_fill_custom_ids"
                          "org_diff_block_status" "org_diff_block_create"
@@ -868,6 +869,73 @@ Signal an error carrying the handler's error message on failure."
     (with-current-buffer (find-file-noselect file)
       (should (equal orgx-mcp-test--entry-org (buffer-string))))
     (should (equal orgx-mcp-test--entry-org (orgx-mcp-test--text file)))))
+
+(defun orgx-mcp-test--rule-headings (file rule)
+  "Return the lines of FILE flagged by lint RULE."
+  (seq-keep (lambda (finding)
+              (and (equal (plist-get finding :rule) rule)
+                   (plist-get finding :evidence)))
+            (append (plist-get (orgx-lint-file file) :findings) nil)))
+
+(ert-deftest orgx-mcp-lint-heading-width-limit-test ()
+  (let ((wide (concat "* " (make-string 73 ?x)))
+        (narrow (concat "* " (make-string 72 ?y))))
+    (orgx-mcp-test--with-file file (concat wide "\n" narrow "\n")
+      (should (equal (list wide)
+                     (orgx-mcp-test--rule-headings file "heading-width")))
+      (let ((orgx-lint-heading-max-width 80))
+        (should-not (orgx-mcp-test--rule-headings file "heading-width"))))))
+
+(ert-deftest orgx-mcp-lint-manual-heading-enumeration-test ()
+  (let ((bad '("* 1. Foo" "* 2) Foo" "* (3) Foo" "* (a) Foo" "* A. Baz"
+               "* I. Foo" "* II. Foo" "* 1.2. Foo" "* Step 1: Foo"
+               "* Phase 2: Bar" "* Part I: Foo" "* Section 3. Foo"
+               "* TODO [#A] [/] 1. Foo" "* [1/2] 4. Foo"))
+        (good '("* 2026 Roadmap" "* 2026. A year" "* v2.0 Notes"
+                "* v2.1 Release" "* RFC 9110" "* PR-123 follow up"
+                "* 3 ways to fail" "* Step one" "* Part of the design"
+                "* orgx.el changes" "* (WIP) draft")))
+    (orgx-mcp-test--with-file file
+        (concat (string-join (append bad good) "\n") "\n")
+      (should (equal bad (orgx-mcp-test--rule-headings
+                          file "manual-heading-enumeration"))))))
+
+(ert-deftest orgx-mcp-link-source-plan-by-line-mints-id-test ()
+  (orgx-mcp-test--with-file file "* TODO Source\nbody\n"
+    (let* ((org-id-track-globally nil)
+           (res (orgx-mcp-test--call
+                 "org_link_source_plan"
+                 (list :file file :line 1 :plan_id "20260101T000000"
+                       :plan_title "A [plan]"))))
+      (should (equal "updated" (plist-get res :status)))
+      (should (plist-get res :id))
+      (let ((text (orgx-mcp-test--text file)))
+        (should (string-match-p "^:ID: +[^ \n]+$" text))
+        (should (string-match-p
+                 (regexp-quote "[[denote:20260101T000000][A (plan)]]") text))))))
+
+(ert-deftest orgx-mcp-link-source-plan-by-property-without-id-test ()
+  (orgx-mcp-test--with-file file orgx-mcp-test--entry-org
+    (let ((res (orgx-mcp-test--call
+                "org_link_source_plan"
+                (list :file file :match_property "CUSTOM_ID" :match_value "two"
+                      :plan_id "20260101T000000" :plan_title "Plan"
+                      :ensure_id nil))))
+      (should (equal "updated" (plist-get res :status)))
+      (should-not (plist-get res :id))
+      (let ((text (orgx-mcp-test--text file)))
+        (should (string-match-p "^:PLAN: " text))
+        (should-not (string-match-p "^:ID:" text))))))
+
+(ert-deftest orgx-mcp-link-source-plan-rejects-non-heading-test ()
+  (orgx-mcp-test--with-file file "* TODO Source\nbody\n"
+    (dolist (line '(2 9 0))
+      (let ((res (orgx-mcp-test--call
+                  "org_link_source_plan"
+                  (list :file file :line line :plan_id "20260101T000000"
+                        :plan_title "Plan"))))
+        (should (equal "missing-target" (plist-get res :code)))))
+    (should (equal "* TODO Source\nbody\n" (orgx-mcp-test--text file)))))
 
 (ert-deftest orgx-mcp-lint-read-only-test ()
   (orgx-mcp-test--with-file file

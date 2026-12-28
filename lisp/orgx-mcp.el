@@ -33,6 +33,7 @@
 (require 'subr-x)
 (require 'logx)
 (require 'org-capture)
+(require 'org-id)
 (require 'mcpkit)
 (require 'sprite-worker)
 (require 'hitl-plan)
@@ -679,6 +680,68 @@ KEYS are the required string arguments.  FILE must be allowed (see
    (lambda (pos) (orgx-entry-set-property (plist-get args :property)
                                           (plist-get args :value) pos))))
 
+(defun orgx-mcp--source-target (args)
+  "Return (PROPERTY . VALUE) selecting the heading ARGS names.
+ARGS gives either `:match_property' and `:match_value', or `:line'."
+  (let ((line (plist-get args :line)))
+    (if (or (plist-get args :match_property) (plist-get args :match_value))
+        (progn
+          (when line
+            (user-error "Give either line or match_property/match_value"))
+          (orgx-mcp--string-args args '(:match_property :match_value))
+          (cons (plist-get args :match_property) (plist-get args :match_value)))
+      (unless (integerp line)
+        (user-error "Give line, or match_property and match_value"))
+      (cons :line line))))
+
+(defun orgx-link-source-plan (position plan-id plan-title ensure-id)
+  "Point the heading at POSITION to the denote plan PLAN-ID named PLAN-TITLE.
+Set its PLAN property to a denote link.  When ENSURE-ID is non-nil,
+first give the heading an ID property if it has none.  Return a plist
+with :id (string or nil) and :plan (the link)."
+  (unless (and (stringp plan-id)
+               (string-match-p "\\`[A-Za-z0-9=_-]+\\'" plan-id))
+    (user-error "Invalid plan_id: %S" plan-id))
+  (let ((link (format "[[denote:%s][%s]]" plan-id
+                      (replace-regexp-in-string
+                       "\\[" "(" (replace-regexp-in-string "\\]" ")" plan-title)))))
+    (orgx--with-entry position
+      (let ((id (if ensure-id (org-id-get-create) (org-entry-get (point) "ID"))))
+        (orgx-entry-set-property "PLAN" link (point))
+        (list :id id :plan link)))))
+
+(mcpkit-register-tool 'org_link_source_plan 'orgx
+  :description "Link a source heading to a denote plan: set PLAN to [[denote:plan_id][plan_title]] and, unless ensure_id is false, give it a stable ID. Select the heading by line, or by match_property and match_value."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string" :description "Org file containing the source heading")
+                               :line (:type "integer" :description "Line number of the heading")
+                               :match_property (:type "string" :description "Property identifying the heading")
+                               :match_value (:type "string" :description "Value of match_property on the heading")
+                               :plan_id (:type "string" :description "Denote identifier of the plan")
+                               :plan_title (:type "string" :description "Link description")
+                               :ensure_id (:type "boolean" :description "Create a missing ID property (default true)"))
+                  :required ["file" "plan_id" "plan_title"])
+  ;; Decide before the guard turns JSON null into nil: only an explicit
+  ;; false opts out.
+  (let ((ensure-id (let ((given (plist-member args :ensure_id)))
+                     (not (and given (memq (cadr given) '(nil :json-false :false)))))))
+    (orgx-mcp--entry-guard
+      (orgx-mcp--string-args args '(:file :plan_id :plan_title))
+      (let* ((target (orgx-mcp--source-target args))
+             (file (orgx-bulk--check-file (plist-get args :file)))
+             (enable-local-variables nil)
+             (enable-dir-local-variables nil)
+             (res (orgx-entry-update-in-file
+                   file (car target) (cdr target)
+                   (lambda (position)
+                     (orgx-link-source-plan position (plist-get args :plan_id)
+                                            (plist-get args :plan_title)
+                                            ensure-id)))))
+        (when (eq (car target) :line)
+          (setq res (plist-put res :identity (list :line (cdr target)))))
+        (append res (list :status (if (plist-get res :error)
+                                      "partial-failure" "updated")))))))
+
 (mcpkit-register-tool 'org_heading_set_todo 'orgx
   :description "Set the TODO state of the heading whose match_property equals match_value."
   :input-schema `(:type "object"
@@ -835,13 +898,17 @@ KEYS are the required string arguments.  FILE must be allowed (see
            '(progn
               (require 'orgx-maintenance)
               (let ((enable-local-variables nil)
-                    (enable-dir-local-variables nil))
+                    (enable-dir-local-variables nil)
+                    (org-todo-keywords (plist-get input :todo-keywords))
+                    (orgx-lint-heading-max-width (plist-get input :width)))
                 (orgx-lint-file (plist-get input :file) (plist-get input :limit))))
            (lambda (err res)
              (if err
                  (funcall done nil (list :error err))
                (funcall done nil res)))
-           (list :file file :limit limit)))))))
+           (list :file file :limit limit
+                 :todo-keywords (default-value 'org-todo-keywords)
+                 :width orgx-lint-heading-max-width)))))))
 
 (mcpkit-register-tool 'org_fill_file 'orgx
   :description "Fill (re-wrap) paragraphs of FILE with Emacs' fill-paragraph, leaving headings, keywords, drawers and source/example blocks untouched, plus whatever other modes (e.g. markdown) have registered with orgx-fill. Saves unless DRY_RUN is true."

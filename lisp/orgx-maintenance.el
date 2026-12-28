@@ -9,6 +9,38 @@
 (require 'map)
 (require 'seq)
 
+(defcustom orgx-lint-heading-max-width 75
+  "Heading lines this wide or wider are reported by `orgx-lint-file'.
+The width covers the whole line, including stars, keyword and tags."
+  :type 'natnum
+  :group 'orgx)
+
+(defconst orgx-lint--enumeration-regexp
+  (concat "\\`\\(?:"
+          ;; 1. 2) 1.2.
+          "[0-9]\\{1,3\\}\\(?:\\.[0-9]+\\)*[.)]"
+          ;; (3) (a) (iv)
+          "\\|(\\(?:[0-9]\\{1,3\\}\\|[A-Za-z]\\|[ivx]+\\))"
+          ;; A. a) II.
+          "\\|[A-Z]\\.\\|[A-Za-z])\\|[IVX]+[.)]"
+          ;; Step 1: Phase 2: Part I: Section 3.
+          "\\|\\(?:[Ss]tep\\|[Pp]hase\\|[Pp]art\\|[Ss]ection\\)[ \t]+"
+          "\\(?:[0-9]+\\|[IVX]+\\|[A-Z]\\)[.:)]"
+          "\\)\\(?:[ \t]\\|\\'\\)")
+  "Matches a heading title that opens with manual numbering or lettering.
+Years, version tokens such as \"v2.1\" and identifiers such as
+\"RFC 9110\" or \"PR-123\" do not match.")
+
+(defun orgx-lint--enumerated-title-p (title)
+  "Return non-nil when TITLE starts with manual enumeration.
+Leading priority and statistics cookies are ignored."
+  (let ((case-fold-search nil))
+    (string-match-p
+     orgx-lint--enumeration-regexp
+     (replace-regexp-in-string
+      "\\`\\(?:[ \t]*\\[\\(?:#[A-Z0-9]+\\|[0-9]*/[0-9]*\\|[0-9]*%\\)\\]\\)*[ \t]*"
+      "" title))))
+
 (defun orgx-lint-file (file &optional limit)
   "Return read-only structural findings for FILE, bounded by LIMIT (default 100).
 Inspect the visiting buffer, including unsaved text.  External link targets
@@ -60,8 +92,11 @@ are reported as unverified; they are never opened."
                          (goto-char (org-element-property :begin heading))
                          (buffer-substring-no-properties (line-beginning-position)
                                                          (line-end-position)))))
-             (when (>= (string-width line) 80)
-               (emit heading "heading-width" "warning" line))))
+             (when (>= (string-width line) orgx-lint-heading-max-width)
+               (emit heading "heading-width" "warning" line))
+             (when (orgx-lint--enumerated-title-p
+                    (org-element-property :raw-value heading))
+               (emit heading "manual-heading-enumeration" "warning" line))))
          (org-element-map tree 'keyword
            (lambda (keyword)
              (when (member (org-element-property :key keyword)

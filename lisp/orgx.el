@@ -1426,9 +1426,23 @@ the whole buffer, preserving point.  Signal on duplicate matches."
     (signal 'orgx-entry-error (list "File is locked by another editor" "conflict")))
   (find-file-noselect file))
 
+(defun orgx--entry-at-line (line)
+  "Return a marker for the heading on LINE, signalling when it is not one."
+  (org-with-wide-buffer
+   (goto-char (point-min))
+   (unless (and (integerp line) (> line 0)
+                (zerop (forward-line (1- line)))
+                (org-at-heading-p))
+     (signal 'orgx-entry-error
+             (list (format "Line %s is not a heading" line) "missing-target")))
+   (point-marker)))
+
 (defun orgx--entry-target (property value)
-  "Find unique PROPERTY equal to VALUE, signalling a structured missing error."
-  (or (orgx-entry-find-by-property property value)
+  "Find unique PROPERTY equal to VALUE, signalling a structured missing error.
+PROPERTY may be the symbol `:line', making VALUE the heading's line number."
+  (or (if (eq property :line)
+          (orgx--entry-at-line value)
+        (orgx-entry-find-by-property property value))
       (signal 'orgx-entry-error
               (list (format "No heading with %s = %s" property value)
                     "missing-target"))))
