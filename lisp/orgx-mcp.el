@@ -581,6 +581,8 @@ unsaved visiting note buffers captured before dispatch."
                                :log_notes (:type "string" :enum ["ignore" "one"]
                                            :description "Note logging mode: ignore or one (each is rejected over MCP)")
                                :message (:type "string" :description "Note message (for log_notes=one) or plan description")
+                               :note (:type "string" :description "Alias of message")
+                               :description (:type "string" :description "Plan description; defaults to message")
                                :show (:type "boolean" :description "Prepare/display the plan buffer (default true)"))
                   :required ["ops"])
   (orgx-mcp--create-async args done))
