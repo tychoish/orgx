@@ -647,22 +647,29 @@ unsaved visiting note buffers captured before dispatch."
       (unless (and (stringp v) (not (string-empty-p v)))
         (error "`%s' must be a non-empty string" (substring (symbol-name k) 1))))))
 
-(defun orgx-mcp--entry-edit (args keys fn)
+(defun orgx-mcp--entry-edit (args keys fn &optional allow-line)
   "Run FN on the heading ARGS selects, returning the result plist.
-KEYS are the required string arguments.  FILE must be allowed (see
-`orgx-bulk-file-allowed-p'); file-local variables are ignored."
+KEYS are the required string arguments.  When ALLOW-LINE is non-nil,
+ARGS may select the heading by `:line' instead of `:match_property' and
+`:match_value'.  FILE must be allowed (see `orgx-bulk-file-allowed-p');
+file-local variables are ignored."
   (orgx-mcp--entry-guard
-    (orgx-mcp--string-args args (append '(:file :match_property :match_value) keys))
-    (let* ((file (orgx-bulk--check-file (plist-get args :file)))
+    (orgx-mcp--string-args args (cons :file keys))
+    (let* ((target (if allow-line
+                       (orgx-mcp--source-target args)
+                     (orgx-mcp--string-args args '(:match_property :match_value))
+                     (cons (plist-get args :match_property)
+                           (plist-get args :match_value))))
+           (file (orgx-bulk--check-file (plist-get args :file)))
            (enable-local-variables nil)
            (enable-dir-local-variables nil)
-           (res (orgx-entry-update-in-file
-                 file (plist-get args :match_property) (plist-get args :match_value)
-                 fn)))
+           (res (orgx-entry-update-in-file file (car target) (cdr target) fn)))
+      (when (eq (car target) :line)
+        (setq res (plist-put res :identity (list :line (cdr target)))))
       (append res (list :status (cond ((plist-get res :error) "partial-failure")
-                                     ((eq t (plist-get res :blocked)) "blocked")
-                                     ((eq t (plist-get res :partial_failure)) "partial-failure")
-                                     (t "updated")))))))
+                                      ((eq t (plist-get res :blocked)) "blocked")
+                                      ((eq t (plist-get res :partial_failure)) "partial-failure")
+                                      (t "updated")))))))
 
 (defconst orgx-mcp--match-schema
   '(:file (:type "string" :description "Org file containing the heading")
@@ -671,16 +678,18 @@ KEYS are the required string arguments.  FILE must be allowed (see
   "Input schema properties shared by the entry editing tools.")
 
 (mcpkit-register-tool 'org_heading_set_property 'orgx
-  :description "Set a property on the heading whose match_property equals match_value."
+  :description "Set a property on a heading selected by match_property/match_value, or by line (e.g. to assign an ID to a heading that has no properties yet)."
   :input-schema `(:type "object"
                   :properties (,@orgx-mcp--match-schema
+                               :line (:type "integer" :description "Line number of the heading (alternative to match_property/match_value)")
                                :property (:type "string" :description "Property to set")
                                :value (:type "string" :description "New property value"))
-                  :required ["file" "match_property" "match_value" "property" "value"])
+                  :required ["file" "property" "value"])
   (orgx-mcp--entry-edit
    args '(:property :value)
    (lambda (pos) (orgx-entry-set-property (plist-get args :property)
-                                          (plist-get args :value) pos))))
+                                          (plist-get args :value) pos))
+   t))
 
 (defun orgx-mcp--source-target (args)
   "Return (PROPERTY . VALUE) selecting the heading ARGS names.
@@ -727,22 +736,13 @@ with :id (string or nil) and :plan (the link)."
   ;; false opts out.
   (let ((ensure-id (let ((given (plist-member args :ensure_id)))
                      (not (and given (memq (cadr given) '(nil :json-false :false)))))))
-    (orgx-mcp--entry-guard
-      (orgx-mcp--string-args args '(:file :plan_id :plan_title))
-      (let* ((target (orgx-mcp--source-target args))
-             (file (orgx-bulk--check-file (plist-get args :file)))
-             (enable-local-variables nil)
-             (enable-dir-local-variables nil)
-             (res (orgx-entry-update-in-file
-                   file (car target) (cdr target)
-                   (lambda (position)
-                     (orgx-link-source-plan position (plist-get args :plan_id)
-                                            (plist-get args :plan_title)
-                                            ensure-id)))))
-        (when (eq (car target) :line)
-          (setq res (plist-put res :identity (list :line (cdr target)))))
-        (append res (list :status (if (plist-get res :error)
-                                      "partial-failure" "updated")))))))
+    (orgx-mcp--entry-edit
+     args '(:plan_id :plan_title)
+     (lambda (position)
+       (orgx-link-source-plan position (plist-get args :plan_id)
+                              (plist-get args :plan_title)
+                              ensure-id))
+     t)))
 
 (mcpkit-register-tool 'org_heading_set_todo 'orgx
   :description "Set the TODO state of the heading whose match_property equals match_value."

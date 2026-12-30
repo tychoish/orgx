@@ -663,6 +663,29 @@ Signal an error carrying the handler's error message on failure."
    (list :file f :match_property "CUSTOM_ID" :match_value "two"
          :property prop :value val)))
 
+(ert-deftest orgx-mcp-set-property-by-line-test ()
+  (orgx-mcp-test--with-file file "* TODO Bare heading\nbody\n"
+    (let ((res (orgx-mcp-test--call
+                "org_heading_set_property"
+                (list :file file :line 1 :property "ID" :value "bare-heading-id"))))
+      (should (equal "updated" (plist-get res :status)))
+      (should (equal '(:line 1) (plist-get res :identity)))
+      (should (string-match-p "^:ID: +bare-heading-id$" (orgx-mcp-test--text file))))
+    (should (equal "missing-target"
+                   (plist-get (orgx-mcp-test--call
+                               "org_heading_set_property"
+                               (list :file file :line 2 :property "P" :value "v"))
+                              :code)))
+    (should (plist-get (orgx-mcp-test--call
+                        "org_heading_set_property"
+                        (list :file file :line 1 :match_property "ID"
+                              :match_value "bare-heading-id" :property "P" :value "v"))
+                       :error))
+    (should (plist-get (orgx-mcp-test--call
+                        "org_heading_set_property"
+                        (list :file file :property "P" :value "v"))
+                       :error))))
+
 (ert-deftest orgx-mcp-set-property-rejects-newline-test ()
   (orgx-mcp-test--with-file f orgx-mcp-test--entry-org
     (should (plist-get (orgx-mcp-test--set-prop f "P" "a\n:END:\n* Evil") :error))
