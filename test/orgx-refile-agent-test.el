@@ -12,8 +12,8 @@
 (defvar dst)
 
 (defmacro orgx-refile-agent-test--with-env (&rest body)
-  "Run BODY with `src', `dst' org files, agent buffers `shell-a'/`shell-b', and advice on.
-`opened' collects (TARGET-BUFFER ORIGIN-BUFFER TEXT) from stubbed capture opens."
+  "Run BODY with `src', `dst' org files, `shell-a'/`shell-b', and advice on.
+`opened' collects (TARGET-BUFFER ORIGIN-BUFFER TEXT) from stubbed opens."
   (declare (indent 0))
   `(let* ((src (make-temp-file "orgx-ra-src-" nil ".org" "* Inbox\n** TODO write docs\nbody\n** other\n"))
           (dst (make-temp-file "orgx-ra-dst-" nil ".org" "* Dest\n"))

@@ -30,7 +30,7 @@
      ,@body))
 
 (defun orgx-fill-test--suppressed-at (text pattern)
-  "Return `orgx-fill-org-suppressed-p' with point on the line matching PATTERN in TEXT."
+  "Return `orgx-fill-org-suppressed-p' on the line matching PATTERN in TEXT."
   (orgx-fill-test--with-org text
     (re-search-forward pattern)
     (goto-char (line-beginning-position))
