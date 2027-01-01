@@ -19,6 +19,7 @@
 (require 'org)
 (require 'org-id)
 (require 'org-agenda)
+(require 'orgx)
 (require 'orgx-capture)
 (require 'orgx-denote)
 
@@ -267,7 +268,7 @@ CANCELED.  Also scans `orgx-denote-files' for Denote plan files whose
                           (when (and (member tag (org-get-tags nil t))
                                      (not (orgx-plan-dispatch--plan-link))
                                      (not (org-entry-is-done-p))
-                                     (not (member state '("DONE" "CANCELED" "CANCELLED"))))
+                                     (not (member state (orgx-done-keywords))))
                             (push (list :type 'heading
                                         :file file
                                         :pos (point)

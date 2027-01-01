@@ -1340,9 +1340,7 @@ Returns a list of block plists in document order."
 (defun orgx-diff--heading-done-p (todo)
   "Return non-nil if TODO state is a completed/terminal state."
   (and todo
-       (member todo (append org-done-keywords
-                            '("DONE" "CANCELED" "SKIPPED" "ANSWERED"
-                              "INCOMPLETE" "MOVED" "DELEGATED" "REJECTED" "DISMISSED")))))
+       (member todo (orgx-done-keywords))))
 
 (defun orgx-diff-plan-collect (file)
   "Collect editing-plan steps from FILE in read-only mode.

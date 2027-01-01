@@ -139,3 +139,23 @@
   (should
    (orgx-validate-todo-keywords
     '((sequence "TODO(t!)" "|" "A(a@)" "B(b/!)" "C(c@/!)" "D(d!/@)" "E(@)" "F")))))
+
+(ert-deftest orgx-todo-keyword-helpers-test ()
+  "Keyword helpers derive active/done sets and match expressions from config."
+  (let ((org-not-done-keywords nil)
+        (org-done-keywords nil)
+        (orgx-todo-keywords '((sequence "OPEN(o)" "WIP(w)" "|" "SHIPPED(s)")
+                              (sequence "ASK(a)" "|" "SHIPPED(s)" "DROPPED(x)"))))
+    (should (equal (orgx-not-done-keywords) '("OPEN" "WIP" "ASK")))
+    (should (equal (orgx-done-keywords) '("SHIPPED" "DROPPED")))
+    (should (equal (orgx-todo-match-expr (orgx-not-done-keywords) "+" "-question")
+                   "+TODO=\"OPEN\"-question|+TODO=\"WIP\"-question|+TODO=\"ASK\"-question"))
+    (should (equal (orgx-todo-match-expr (orgx-done-keywords))
+                   "TODO=\"SHIPPED\"|TODO=\"DROPPED\""))
+    (should (equal (orgx-todo-match-expr (orgx-done-keywords) "-")
+                   "-TODO=\"SHIPPED\"-TODO=\"DROPPED\""))
+    (should (equal (orgx-done-state-match) "/SHIPPED|DROPPED")))
+  (let ((org-not-done-keywords '("LIVE"))
+        (org-done-keywords '("CLOSED")))
+    (should (equal (orgx-not-done-keywords) '("LIVE")))
+    (should (equal (orgx-done-keywords) '("CLOSED")))))

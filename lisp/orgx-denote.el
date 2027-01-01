@@ -19,6 +19,7 @@
 (require 'map)
 (require 'subr-x)
 (require 'outline)
+(require 'orgx)
 (require 'orgx-capture)
 (require 'org)
 (require 'org-element)
@@ -208,6 +209,7 @@ Avoids initializing `org-mode' or invoking `org-collect-keywords'."
          (case-fold-search t)
          (limit (save-excursion
                   (goto-char (point-min))
+                  ;; builder-lint: ignore-next style-org-raw-heading-regex -- fast pre-scan without org-mode
                   (if (re-search-forward "^\\*+ " nil t)
                       (match-beginning 0)
                     (point-max))))
@@ -408,22 +410,7 @@ When PREFILTER is non-nil, narrow via `orgx-denote-prefilter-active-files'."
 
 (defun orgx-denote--active-todo-keywords ()
   "Return deduplicated non-done TODO keyword names for agenda prefiltering."
-  (let ((defaults '("TODO" "INPROGRESS" "BLOCKED" "HOLD"
-                    "QUESTION" "CONSIDER" "MUST" "PAUSED" "SCHEDULED"))
-        (configured (or (bound-and-true-p org-not-done-keywords)
-                        (when-let* ((seqs (bound-and-true-p orgx-todo-keywords)))
-                          (seq-mapcat
-                           (lambda (seq)
-                             (let (out)
-                               (catch 'done
-                                 (dolist (kw (cdr seq))
-                                   (if (equal kw "|")
-                                       (throw 'done (nreverse out))
-                                     (when (stringp kw)
-                                       (push (replace-regexp-in-string "(.*\\'" "" kw)
-                                             out)))))))
-                           seqs)))))
-    (delete-dups (append defaults configured))))
+  (orgx-not-done-keywords))
 
 (defun orgx-denote--rg-active-pattern ()
   "Return ripgrep regex matching headings with active TODOs or `:question:'."
@@ -711,7 +698,7 @@ immediately."
      files
      (lambda ()
        (let ((org-agenda-files files))
-         (org-tags-view t "+TODO=\"TODO\"|+TODO=\"INPROGRESS\"-question")))
+         (org-tags-view t (orgx-todo-match-expr (orgx-not-done-keywords) "+" "-question"))))
      :label "todos")))
 
 ;;;###autoload
@@ -737,7 +724,7 @@ immediately."
        (let ((orgx-denote-agenda-suppress-completed t)
              (orgx-denote-agenda-suppress-halted t)
              (org-agenda-files files))
-         (org-tags-view t "+TODO=\"TODO\"|+TODO=\"INPROGRESS\"-question")))
+         (org-tags-view t (orgx-todo-match-expr (orgx-not-done-keywords) "+" "-question"))))
      :label "composite")))
 
 ;;;###autoload
@@ -749,7 +736,7 @@ immediately."
      files
      (lambda ()
        (let ((org-agenda-files files))
-         (org-tags-view t "+TODO=\"DONE\"|+TODO=\"CANCELLED\"")))
+         (org-tags-view t (orgx-todo-match-expr (orgx-done-keywords) "+"))))
      :label "completed-plans")))
 
 (defun orgx-denote--file-active-todos (file)
@@ -1066,7 +1053,7 @@ MATCH is accepted for compatibility with `org-agenda-custom-commands'."
                  ((org-agenda-overriding-header "Tasks in Completed Plans")))
       (tags-todo "+agent-question-TODO=\"QUESTION\""
                  ((org-agenda-overriding-header "Agent Tasks in Completed Plans")))
-      (tags "TODO=\"DONE\"|TODO=\"ANSWERED\"|TODO=\"COMPLETE\"|TODO=\"CANCELED\"|TODO=\"ABANDONED\""
+      (tags ,(orgx-todo-match-expr (orgx-done-keywords))
             ((org-agenda-overriding-header "Completed Tasks in Completed Plans"))))
      ,(orgx-denote-agenda-settings "Completed Plans" '(orgx-denote-completed-plan-files)))
     ("dh" "Halted/Abandoned Plans"
@@ -1112,7 +1099,7 @@ comma-separated signature prefixes and optional excluded tags."
                 (org-agenda-cmp-user-defined #'orgx-denote-agenda-cmp-signature)
                 (org-agenda-prefix-format '((todo . " %i %-8(orgx-denote-agenda-category) ")
                                             (tags . " %i %-8(orgx-denote-agenda-category) "))))
-            (org-tags-view t "+TODO=\"TODO\"|+TODO=\"INPROGRESS\"-question")))
+            (org-tags-view t (orgx-todo-match-expr (orgx-not-done-keywords) "+" "-question"))))
         :label label)))))
 
 ;;;###autoload
@@ -1300,7 +1287,7 @@ they are the top-level headings of the buffer."
       (widen)
       (goto-char (point-min))
       (let ((ids nil)
-            (done-kws (or (bound-and-true-p org-done-keywords) '("DONE" "CANCELLED"))))
+            (done-kws (orgx-done-keywords)))
         (while (not (eobp))
           (when (org-at-heading-p)
             (let* ((done-p (or (org-entry-is-done-p)

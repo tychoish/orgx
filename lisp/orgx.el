@@ -438,10 +438,47 @@ remain visible while nested project subtrees stay hidden."
               (setq skip (save-excursion (org-end-of-subtree t) (point)))))
           skip)))))
 
+(defun orgx--split-todo-keywords (which &optional keywords)
+  "Return deduplicated keyword names for WHICH (`not-done' or `done').
+Reads `org-not-done-keywords' or `org-done-keywords' when non-nil, else
+derives from KEYWORDS (default `orgx-todo-keywords')."
+  (let* ((live (if (eq which 'done)
+                   (bound-and-true-p org-done-keywords)
+                 (bound-and-true-p org-not-done-keywords)))
+         (seqs (or keywords (bound-and-true-p orgx-todo-keywords))))
+    (delete-dups
+     (if live
+         (copy-sequence live)
+       (seq-mapcat
+        (lambda (sequence)
+          (let* ((raw (org-remove-keyword-keys (cdr sequence)))
+                 (rest (member "|" raw)))
+            (if (eq which 'done)
+                (cdr rest)
+              (seq-take-while (lambda (kw) (not (equal kw "|"))) raw))))
+        seqs)))))
+
+(defun orgx-not-done-keywords (&optional keywords)
+  "Return deduplicated active (not-done) TODO keyword names."
+  (orgx--split-todo-keywords 'not-done keywords))
+
+(defun orgx-done-keywords (&optional keywords)
+  "Return deduplicated terminal (done) TODO keyword names."
+  (orgx--split-todo-keywords 'done keywords))
+
+(defun orgx-todo-match-expr (keywords &optional prefix suffix)
+  "Build an Org tags-match expression for KEYWORDS.
+Optional PREFIX precedes each `TODO=\"KW\"' term (e.g. \"+\" or \"-\").
+Optional SUFFIX is appended to each branch when joining with \"|\"."
+  (let ((pfx (or prefix ""))
+        (sfx (or suffix "")))
+    (mapconcat (lambda (kw) (format "%sTODO=\"%s\"%s" pfx kw sfx))
+               keywords
+               (if (equal pfx "-") "" "|"))))
+
 (defun orgx-done-state-match ()
   "Return an `org-map-entries' match string for all completed todo states."
-  (let ((done-states (or (and (boundp 'org-done-keywords) org-done-keywords)
-                         '("DONE"))))
+  (let ((done-states (or (orgx-done-keywords) '("DONE"))))
     (concat "/" (string-join done-states "|"))))
 
 (defun orgx-archive-completed-tasks (archive-fn label)
@@ -521,10 +558,11 @@ processed; descendants move with their parent."
     (let* ((hl (org-get-heading t t t t))
            (todo (org-get-todo-state))
            (local-tags (org-get-tags nil t))
-           (done-kws (or (bound-and-true-p org-done-keywords)
-                         '("ANSWERED" "DONE")))
+           (done-kws (orgx-done-keywords))
            (is-closed (or (and todo (member todo done-kws))
-                          (and hl (string-prefix-p "ANSWERED " hl))))
+                          (and hl (seq-some (lambda (kw)
+                                              (string-prefix-p (concat kw " ") hl))
+                                            done-kws))))
            (is-metadata (member hl '("Context" "Response" "LOGBOOK" "PROPERTIES")))
            (is-sub-under-question (and (not (member "question" local-tags))
                                        (save-excursion
@@ -546,7 +584,7 @@ TODO-ONLY and INHERITED are passed to the agenda matcher."
     (if tag
         (org-tags-view todo-only (format "%s%s" (if inherited "" "+") tag))
       (let ((org-agenda-skip-function #'orgx-skip-unless-untagged))
-        (org-tags-view t "+TODO=\"TODO\"|+TODO=\"INPROGRESS\"")))))
+        (org-tags-view t (orgx-todo-match-expr (orgx-not-done-keywords) "+"))))))
 
 ;;;###autoload
 (defun orgx-agenda-for-file (file)
