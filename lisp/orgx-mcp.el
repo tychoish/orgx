@@ -111,11 +111,29 @@ Falls back to the \"t\" template, then to ~/org/agentic.org."
         (nth 3 default-entry)
       (list 'file (expand-file-name "~/org/agentic.org")))))
 
-(defconst orgx-mcp--capture-forbidden-body-regexp
-  "^[ \t]*\\(?:#\\+begin_src\\|:PROPERTIES:\\|# Local Variables\\)"
-  "Body lines an agent may not capture in addition to AST structural checks.
-They would open a source block, add a property drawer line, or start a
-file-local variables block (which can run code).")
+(defun orgx-mcp--capture-body-forbidden-p (text)
+  "Return non-nil if Org body TEXT holds a source block or local variables.
+Parse TEXT with `org-element' rather than matching Org syntax by regexp.  An
+unterminated source block parses as a paragraph, so paragraphs that open one
+are rejected as well."
+  (with-temp-buffer
+    (insert "* Entry\n" text)
+    (delay-mode-hooks (org-mode))
+    (let ((case-fold-search t))
+      (org-element-map (org-element-parse-buffer) '(src-block comment paragraph)
+        (lambda (element)
+          (pcase (org-element-type element)
+            ('src-block t)
+            ('comment
+             (string-match-p "\\`[ \t]*Local Variables"
+                             (or (org-element-property :value element) "")))
+            (_
+             (string-match-p
+              "^[ \t]*#\\+begin_src"
+              (buffer-substring-no-properties
+               (org-element-property :contents-begin element)
+               (org-element-property :contents-end element))))))
+        nil t))))
 
 (defun orgx-mcp--capture-heading (heading)
   "Return HEADING as a safe one-line string, or signal an error.
@@ -143,9 +161,8 @@ property drawer or a file-local variables block."
     (let ((text (replace-regexp-in-string "\r\n?" "\n" body)))
       (when (string-match-p "[\0-\10\13\14\16-\37\177]" text)
         (error "`body' contains control characters"))
-      (let ((case-fold-search t))
-        (when (string-match-p orgx-mcp--capture-forbidden-body-regexp text)
-          (error "`body' may not contain lines starting a source block, property drawer or local-variables block")))
+      (when (orgx-mcp--capture-body-forbidden-p text)
+        (error "`body' may not contain a source block or local-variables block"))
       (orgx--entry-body-drawers text)
       text))))
 
