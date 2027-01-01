@@ -189,16 +189,14 @@ Bound dynamically during a single agenda dispatch or redo.")
       (funcall fn))))
 
 (defun orgx-denote-files ()
-  "Return every .org file across all directories in `denote-directories'.
+  "Return every .org file across configured Denote roots.
 Computed fresh on each call outside a cached agenda dispatch so newly
 added notes are picked up."
-  (when (fboundp 'denote-directories)
-    (orgx-denote--cached-get
-     'all-files
-     (lambda ()
-       (thread-last
-         (denote-directories)
-         (seq-mapcat (lambda (dir) (directory-files-recursively dir "\\.org\\'"))))))))
+  (orgx-denote--cached-get
+   'all-files
+   (lambda ()
+     (when-let* ((roots (orgx-denote-roots)))
+       (orgx-denote-files-in-roots roots)))))
 
 (defun orgx-denote--parse-frontmatter-keywords (keys)
   "Parse Org keyword values for KEYS from current buffer before first heading.

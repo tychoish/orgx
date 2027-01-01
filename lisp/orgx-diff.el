@@ -208,16 +208,6 @@ markers untouched and signals an error naming the hunk on miscounts."
       0))
    (t (user-error "Invalid :strip value: %S" strip))))
 
-(defun orgx-diff--denote-roots ()
-  "Return configured Denote root directories as a list of strings."
-  (cond
-   ((fboundp 'denote-directories) (denote-directories))
-   ((boundp 'denote-directory)
-    (cond ((stringp denote-directory) (list denote-directory))
-          ((and (consp denote-directory)
-                (cl-every #'stringp denote-directory))
-           denote-directory)))))
-
 (defun orgx-diff--denote-id-p (target)
   "Return non-nil if TARGET string looks like a Denote identifier."
   (and (stringp target)
@@ -227,7 +217,7 @@ markers untouched and signals an error naming the hunk on miscounts."
   "Resolve Denote identifier ID to a unique file across all Denote roots.
 Search every root, including files excluded from Denote's index.
 Signal `user-error' if zero or multiple files match."
-  (let* ((roots (orgx-diff--denote-roots))
+  (let* ((roots (orgx-denote-roots))
          (rx (concat "\\`" (regexp-quote id) "\\(?:==\\|--\\|__\\|\\.\\)"))
          (matches nil))
     (unless roots

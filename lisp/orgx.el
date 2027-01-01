@@ -1535,6 +1535,29 @@ Point is restored afterwards.  The buffer is widened for the duration."
     "CATEGORY_ALL")
   "Property names `orgx-entry-set-property' refuses to write.")
 
+(defvar denote-directory)
+(declare-function denote-directories "denote")
+
+(defun orgx-denote-roots ()
+  "Return configured Denote root directories as a list of strings."
+  (cond
+   ((and (fboundp 'denote-directories)
+         (ignore-errors (denote-directories))))
+   ((boundp 'denote-directory)
+    (cond ((stringp denote-directory) (list denote-directory))
+          ((and (consp denote-directory)
+                (seq-every-p #'stringp denote-directory))
+           denote-directory)))))
+
+(defun orgx-denote-files-in-roots (roots)
+  "Return regular `.org' files found recursively under ROOTS."
+  (seq-mapcat
+   (lambda (dir)
+     (when (and (stringp dir) (file-directory-p dir))
+       (seq-filter #'file-regular-p
+                   (directory-files-recursively dir "\\.org\\'"))))
+   roots))
+
 (defun orgx-entry-set-property (property value &optional pos)
   "Set PROPERTY to VALUE on the entry at POS (default point).
 Signal a `user-error' when VALUE contains a newline or carriage return,
@@ -1549,6 +1572,22 @@ property that is not stored in the PROPERTIES drawer."
     (user-error "Property value must be a single-line string"))
   (orgx--with-entry pos
     (org-entry-put (point) property value)))
+
+(defun orgx-link-source-plan (position plan-id plan-title ensure-id)
+  "Point the heading at POSITION to the denote plan PLAN-ID named PLAN-TITLE.
+Set its PLAN property to a denote link.  When ENSURE-ID is non-nil,
+first give the heading an ID property if it has none.  Return a plist
+with :id (string or nil) and :plan (the link)."
+  (unless (and (stringp plan-id)
+               (string-match-p "\\`[A-Za-z0-9=_-]+\\'" plan-id))
+    (user-error "Invalid plan_id: %S" plan-id))
+  (let ((link (format "[[denote:%s][%s]]" plan-id
+                      (replace-regexp-in-string
+                       "\\[" "(" (replace-regexp-in-string "\\]" ")" plan-title)))))
+    (orgx--with-entry position
+      (let ((id (if ensure-id (org-id-get-create) (org-entry-get (point) "ID"))))
+        (orgx-entry-set-property "PLAN" link (point))
+        (list :id id :plan link)))))
 
 (defun orgx-entry-set-todo (state &optional pos log-note)
   "Set the TODO keyword of the entry at POS (default point) to STATE.
@@ -1798,7 +1837,10 @@ Return file, heading, identity, before/after state and change outcomes."
                (append
                 (list :file file
                       :heading (orgx--with-entry marker (org-get-heading t t t t))
-                      :identity (list :property match-property :value match-value)
+                      :identity (if (eq match-property :line)
+                                    (list :line match-value)
+                                  (list :property match-property
+                                        :value match-value))
                       :before_state before-state
                       :after_state (orgx--with-entry marker (org-get-todo-state))
                       :changed (if (equal before-text (buffer-string)) :json-false t))

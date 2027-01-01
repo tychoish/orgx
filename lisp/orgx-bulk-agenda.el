@@ -215,6 +215,27 @@ it from being reused as a sticky agenda; all such buffers match
 (defconst orgx-bulk-agenda-buffer-regexp "\\` \\*Org Agenda(orgx-bulk"
   "Regexp matching the hidden agenda buffers orgx-bulk creates.")
 
+(defun orgx-bulk-agenda--denote-buffer-snapshots (roots)
+  "Snapshot modified visiting Org buffers under ROOTS for a worker scan."
+  (let (snapshots)
+    (seq-do
+     (lambda (buffer)
+       (with-current-buffer buffer
+         (when (and buffer-file-name
+                    (buffer-modified-p)
+                    (string-suffix-p ".org" buffer-file-name)
+                    (seq-some (lambda (root)
+                                (and (stringp root)
+                                     (file-in-directory-p buffer-file-name root)))
+                              roots))
+           (save-restriction
+             (widen)
+             (push (cons (file-truename buffer-file-name)
+                         (buffer-substring-no-properties (point-min) (point-max)))
+                   snapshots)))))
+     (buffer-list))
+    snapshots))
+
 (defun orgx-bulk-agenda--visit-snapshots (files snapshots)
   "In the batch worker, visit FILES with their captured SNAPSHOTS."
   (when snapshots

@@ -36,6 +36,7 @@
 (require 'org-id)
 (require 'hitl-plan)
 (require 'hitl-plan-ui)
+(require 'orgx)
 
 (declare-function org-element--property "org-element-ast")
 (declare-function orgx-denote-plan-file-p "orgx-denote")
@@ -161,16 +162,10 @@ TRAMP-like names, empty names and names with control characters fail."
        (not (string-match-p "\\`/[^/]*:" file))
        (not (file-remote-p file))))
 
-(defun orgx-bulk--denote-roots ()
-  "Return the denote directories, if denote is configured."
-  (let ((d (and (boundp 'denote-directory) denote-directory)))
-    (cond ((stringp d) (list d))
-          ((and (consp d) (cl-every #'stringp d)) d))))
-
 (defun orgx-bulk--allowed-entries ()
   "Return the local file and directory names MCP plans may use."
   (append (ignore-errors (org-agenda-files))
-          (orgx-bulk--denote-roots)
+          (orgx-denote-roots)
           (let ((a orgx-bulk-mcp-allowed-files))
             (if (listp a) a (list a)))))
 
