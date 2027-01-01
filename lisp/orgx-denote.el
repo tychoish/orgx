@@ -1102,22 +1102,42 @@ comma-separated signature prefixes and optional excluded tags."
             (org-tags-view t (orgx-todo-match-expr (orgx-not-done-keywords) "+" "-question"))))
         :label label)))))
 
+(defun orgx-denote--resolve-agenda-command (cmd composite-keys)
+  "Resolve custom agenda command CMD using live config and COMPOSITE-KEYS."
+  (cond
+   ((and (not orgx-denote-composite-single-pass)
+         (member (car cmd) composite-keys))
+    (list (car cmd) (cadr cmd)
+          orgx-denote--composite-blocks
+          (nth 4 cmd)))
+   ((equal (car cmd) "dx")
+    (let ((blocks (seq-map
+                   (lambda (blk)
+                     (pcase blk
+                       (`(tags ,_match ,settings)
+                        (let ((header (cadr (assq 'org-agenda-overriding-header settings))))
+                          (if (and (stringp header)
+                                   (string-prefix-p "Completed Tasks" header))
+                              (list 'tags (orgx-todo-match-expr (orgx-done-keywords))
+                                    settings)
+                            blk)))
+                       (_ blk)))
+                   (nth 2 cmd))))
+      (list (car cmd) (cadr cmd) blocks (nth 3 cmd))))
+   (t cmd)))
+
 ;;;###autoload
 (defun orgx-denote-setup-agenda-commands ()
   "Register Denote custom commands into `org-agenda-custom-commands'."
   (interactive)
   (when (boundp 'org-agenda-custom-commands)
     (let ((composite-keys '("dc" "d7" "d2" "dw" "dp" "de")))
-      (dolist (cmd orgx-denote-agenda-commands)
-        (let ((entry (if (and (not orgx-denote-composite-single-pass)
-                              (member (car cmd) composite-keys))
-                         (list (car cmd) (cadr cmd)
-                               orgx-denote--composite-blocks
-                               (nth 4 cmd))
-                       cmd)))
-          (setq org-agenda-custom-commands
-                (cons entry (seq-remove (lambda (c) (equal (car c) (car entry)))
-                                        org-agenda-custom-commands))))))))
+      (seq-do (lambda (cmd)
+                (let ((entry (orgx-denote--resolve-agenda-command cmd composite-keys)))
+                  (setq org-agenda-custom-commands
+                        (cons entry (seq-remove (lambda (c) (equal (car c) (car entry)))
+                                                org-agenda-custom-commands)))))
+              orgx-denote-agenda-commands))))
 
 (defun orgx-denote--extract-command-files (entry)
   "Extract the list of files specified by custom command ENTRY, if any."

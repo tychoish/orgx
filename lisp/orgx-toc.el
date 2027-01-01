@@ -48,12 +48,9 @@ Return the list of files updated."
          (files (append (and (file-exists-p readme) (list readme))
                         (and (file-directory-p docs)
                              (directory-files docs t "\\`[^.#].*\\.org\\'"))))
-         updated)
-    (dolist (f files)
-      (when (orgx-toc--has-toc-p f)
-        (orgx-toc-update-file f)
-        (push f updated)))
-    (nreverse updated)))
+         (updated (seq-filter #'orgx-toc--has-toc-p files)))
+    (seq-do #'orgx-toc-update-file updated)
+    updated))
 
 (provide 'orgx-toc)
 ;;; orgx-toc.el ends here

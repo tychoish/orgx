@@ -924,5 +924,15 @@ it is paired with)."
                    (advice-member-p #'orgx-denote--ensure-agenda-file-buffer-mode
                                     'org-get-agenda-file-buffer))))
 
+(ert-deftest orgx-denote-dx-refreshes-done-matcher-test ()
+  "`orgx-denote-setup-agenda-commands' rebuilds \"dx\" completed matcher live."
+  (let ((org-agenda-custom-commands nil)
+        (org-done-keywords '("SHIPPED" "DROPPED")))
+    (orgx-denote-setup-agenda-commands)
+    (let* ((dx (assoc "dx" org-agenda-custom-commands))
+           (completed (car (last (nth 2 dx)))))
+      (should (equal (nth 1 completed)
+                     "TODO=\"SHIPPED\"|TODO=\"DROPPED\"")))))
+
 (provide 'orgx-denote-test)
 ;;; orgx-denote-test.el ends here

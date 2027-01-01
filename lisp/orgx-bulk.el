@@ -822,7 +822,7 @@ visit FILE."
                           (member (downcase current) halted))
                 (goto-char (org-element-property :begin kw))
                 (delete-region (point) (line-end-position))
-                (insert (format "#+execution_status: %s" new))))))))))
+                (insert (format "#+%s: %s" (org-element-property :key kw) new))))))))))
 
 ;;; Interactive Entry Point (`C-c o b')
 
