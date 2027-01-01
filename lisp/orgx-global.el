@@ -38,6 +38,7 @@
 (declare-function orgx-agenda-untagged-in-file "orgx")
 (declare-function orgx-agenda-for-file "orgx")
 (declare-function orgx-denote-agenda-todo-files "orgx-denote")
+(declare-function orgx-denote-agenda-for-signature "orgx-denote")
 (declare-function orgx-plan-dispatch-heading "orgx-plan-dispatch")
 (declare-function orgx-plan-dispatch-agenda "orgx-plan-dispatch")
 (declare-function orgx-plan-dispatch-sweep "orgx-plan-dispatch")
@@ -67,6 +68,7 @@
 (autoload 'orgx-agenda-files-reload "orgx" nil t)
 (autoload 'orgx-agenda-redo-all "orgx" nil t)
 (autoload 'orgx-denote-agenda-todo-files "orgx-denote" nil t)
+(autoload 'orgx-denote-agenda-for-signature "orgx-denote" nil t)
 (autoload 'orgx-plan-dispatch-heading "orgx-plan-dispatch" nil t)
 (autoload 'orgx-plan-dispatch-agenda "orgx-plan-dispatch" nil t)
 (autoload 'orgx-plan-dispatch-sweep "orgx-plan-dispatch" nil t)
@@ -147,6 +149,7 @@
   :name "org-agenda"
   :doc "Agenda commands under C-c o a (orgx-mode)."
   "a" #'orgx-agenda-view
+  "d" #'orgx-denote-agenda-for-signature
   "f" #'orgx-denote-agenda-todo-files
   "p" #'orgx-plan-dispatch-agenda
   "o" #'orgx-agenda-files-open

@@ -156,8 +156,16 @@ it is paired with)."
       (delete-directory dir t))))
 
 (ert-deftest orgx-denote-dc-command-structure-test ()
-  "The 'dc' composite agenda command contains the expected blocks."
-  (let ((org-agenda-custom-commands nil))
+  "The 'dc' composite agenda uses single-pass by default and supports 5-block fallback."
+  (let ((org-agenda-custom-commands nil)
+        (orgx-denote-composite-single-pass t))
+    (orgx-denote-setup-agenda-commands)
+    (let ((dc-cmd (assoc "dc" org-agenda-custom-commands)))
+      (should dc-cmd)
+      (should (equal "Denote Composite Agenda" (nth 1 dc-cmd)))
+      (should (eq 'orgx-denote-agenda-composite-view (nth 2 dc-cmd)))))
+  (let ((org-agenda-custom-commands nil)
+        (orgx-denote-composite-single-pass nil))
     (orgx-denote-setup-agenda-commands)
     (let ((dc-cmd (assoc "dc" org-agenda-custom-commands)))
       (should dc-cmd)
@@ -622,7 +630,7 @@ it is paired with)."
               ((symbol-function 'gen-mapc-async)
                (lambda (_fn _items &rest options) (setq recorded options))))
       (orgx-denote-warm-buffers-and-run '("/tmp/cold.org") #'ignore)
-      (should (= (plist-get recorded :chunk-size) 1))
+      (should (= (plist-get recorded :chunk-size) 5))
       (should-not (plist-get recorded :idle))
       (should (> (plist-get recorded :delay) 0)))))
 
@@ -761,6 +769,160 @@ it is paired with)."
       (dolist (f (list f-b f-a f-done f-other))
         (when-let* ((buf (get-file-buffer f))) (kill-buffer buf)))
       (delete-directory dir t))))
+
+(ert-deftest orgx-denote-parse-frontmatter-keywords-test ()
+  "Frontmatter parser is case-insensitive and ignores lines after first heading."
+  (with-temp-buffer
+    (insert "#+title: My Note\n"
+            "#+filetags: :agent:plan:\n"
+            "#+Execution_Status: complete\n"
+            "* Heading\n"
+            "#+execution_status: abandoned\n"
+            "#+filetags: :ignored:\n")
+    (let ((kws (orgx-denote--parse-frontmatter-keywords
+                '("TITLE" "FILETAGS" "EXECUTION_STATUS"))))
+      (should (equal '("My Note") (alist-get "TITLE" kws nil nil #'string-equal)))
+      (should (equal '(":agent:plan:") (alist-get "FILETAGS" kws nil nil #'string-equal)))
+      (should (equal '("complete")
+                     (alist-get "EXECUTION_STATUS" kws nil nil #'string-equal))))))
+
+(ert-deftest orgx-denote-scoped-files-test ()
+  "orgx-denote-scoped-files filters by signature prefix, tags, and suppression."
+  (let ((dir (make-temp-file "orgx-denote-scoped-" t)))
+    (unwind-protect
+        (let ((f-agent (expand-file-name "20260101T000000==7a1--plan__agent_plan.org" dir))
+              (f-agent-x (expand-file-name "20260101T000001==7a2--done__agent_plan_x.org" dir))
+              (f-work (expand-file-name "20260101T000002==2a1--scope__casap_scope.org" dir))
+              (f-fic (expand-file-name "20260101T000003==5f1--story__fiction_manuscript.org" dir))
+              (f-clip (expand-file-name "20260101T000004==1a1--clip__clippings_reference.org" dir)))
+          (dolist (f (list f-agent f-agent-x f-work f-fic f-clip))
+            (with-temp-file f (insert "#+title: Note\n")))
+          (cl-letf (((symbol-function 'orgx-denote-files)
+                     (lambda () (list f-agent f-agent-x f-work f-fic f-clip))))
+            (should (equal (list f-agent)
+                           (orgx-denote-scoped-files :signature-prefixes '("7"))))
+            (should (equal (list f-agent f-agent-x)
+                           (orgx-denote-scoped-files :signature-prefixes '("7") :suppress nil)))
+            (should (equal (list f-agent f-work)
+                           (orgx-denote-scoped-files :signature-prefixes '("2" "7")
+                                                     :exclude-tags '("fiction"))))
+            (should (equal (list f-work)
+                           (orgx-denote-scoped-files :include-tags '("casap"))))
+            (should (null (orgx-denote-scoped-files :signature-prefixes '("1")
+                                                    :exclude-tags '("clippings"))))))
+      (delete-directory dir t))))
+
+(ert-deftest orgx-denote-scoped-agenda-commands-unique-keys-test ()
+  "Signature-scoped denote commands register cleanly without duplicate keys."
+  (let ((org-agenda-custom-commands nil))
+    (orgx-denote-setup-agenda-commands)
+    (let ((keys (mapcar #'car org-agenda-custom-commands)))
+      (should (= (length keys) (length (delete-dups (copy-sequence keys)))))
+      (dolist (key '("d7" "d2" "dw" "dp" "de"))
+        (should (assoc key org-agenda-custom-commands))))))
+
+(ert-deftest orgx-denote-files-cache-reuses-results-test ()
+  "Within orgx-denote--call-with-files-cache, orgx-denote-files runs once."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'denote-directories)
+               (lambda ()
+                 (cl-incf calls)
+                 nil)))
+      (orgx-denote--call-with-files-cache
+       (lambda ()
+         (orgx-denote-files)
+         (orgx-denote-files)
+         (orgx-denote-composite-files)))
+      (should (= calls 1)))))
+
+(ert-deftest orgx-denote-fast-warm-env-test ()
+  "orgx-denote--call-in-fast-warm-env suppresses VC, uniquify, and table shrink."
+  (let ((vc-handled-backends '(Git))
+        (uniquify-buffer-name-style 'forward)
+        (orgx-shrink-tables t)
+        (orgx-denote-agenda-warm-inhibit-vc t)
+        seen)
+    (orgx-denote--call-in-fast-warm-env
+     (lambda ()
+       (setq seen (list vc-handled-backends
+                        uniquify-buffer-name-style
+                        orgx-shrink-tables))))
+    (should (equal '(nil nil nil) seen))))
+
+(ert-deftest orgx-denote-rg-prefilter-test ()
+  "Ripgrep prefilter keeps active and modified files and drops empty notes."
+  (when (executable-find "rg")
+    (let* ((dir (make-temp-file "orgx-rg-prefilter-" t))
+           (f-todo (expand-file-name "20260101T000000==7a1--todo.org" dir))
+           (f-q (expand-file-name "20260101T000001==7a2--q.org" dir))
+           (f-empty (expand-file-name "20260101T000002==7a3--empty.org" dir))
+           (f-mod (expand-file-name "20260101T000003==7a4--mod.org" dir)))
+      (unwind-protect
+          (progn
+            (with-temp-file f-todo (insert "#+title: Todo\n* TODO Work\n"))
+            (with-temp-file f-q (insert "#+title: Q\n* Ask :question:\n"))
+            (with-temp-file f-empty (insert "#+title: Empty\n* DONE Finished\n"))
+            (with-temp-file f-mod (insert "#+title: Mod\n* Plain\n"))
+            (with-current-buffer (find-file-noselect f-mod)
+              (goto-char (point-max))
+              (insert "* TODO Unsaved\n"))
+            (cl-letf (((symbol-function 'denote-directories) (lambda () (list dir))))
+              (let ((orgx-denote-agenda-prefilter-with-rg t))
+                (should (equal (list f-todo f-q f-mod)
+                               (orgx-denote-prefilter-active-files
+                                (list f-todo f-q f-empty f-mod)))))
+              (let ((orgx-denote-agenda-prefilter-with-rg nil))
+                (should (= 4 (length (orgx-denote-prefilter-active-files
+                                      (list f-todo f-q f-empty f-mod))))))))
+        (when-let* ((buf (get-file-buffer f-mod)))
+          (with-current-buffer buf (set-buffer-modified-p nil))
+          (kill-buffer buf))
+        (delete-directory dir t)))))
+
+(ert-deftest orgx-denote-composite-single-pass-test ()
+  "Single-pass composite collector buckets entries and respects tag inheritance."
+  (let* ((dir (make-temp-file "orgx-single-pass-" t))
+         (f-a (expand-file-name "20260101T000000==7a1--a.org" dir))
+         (org-todo-keywords '((sequence "TODO" "INPROGRESS" "QUESTION" "CONSIDER" "|" "DONE" "ANSWERED")))
+         (org-agenda-custom-commands nil))
+    (unwind-protect
+        (progn
+          (with-temp-file f-a
+            (insert "#+title: A\n"
+                    "* QUESTION Ask human :question:\n"
+                    "* ANSWERED Done human :question:\n"
+                    "* CONSIDER Weigh option\n"
+                    "* Parent :agent:\n"
+                    "** TODO Inherited agent task\n"
+                    "* INPROGRESS Active human task\n"))
+          (let ((org-agenda-files (list f-a))
+                (orgx-denote-agenda-use-tag-inheritance t))
+            (orgx-denote-agenda-composite-view)
+            (with-current-buffer org-agenda-buffer-name
+              (let ((text (buffer-string)))
+                (should (string-match-p "Human questions" text))
+                (should (string-match-p "Ask human" text))
+                (should-not (string-match-p "Done human" text))
+                (should (string-match-p "Weigh option" text))
+                (should (string-match-p "Active Tasks" text))
+                (should (string-match-p "Active human task" text))
+                (should (string-match-p "Agent tasks\\(?:.\\|\n\\)*Inherited agent task" text)))))
+          (let ((org-agenda-files (list f-a))
+                (orgx-denote-agenda-use-tag-inheritance nil))
+            (orgx-denote-agenda-composite-view)
+            (with-current-buffer org-agenda-buffer-name
+              (let ((text (buffer-string)))
+                ;; Without inheritance, "Inherited agent task" lands in Tasks instead of Agent tasks.
+                (should (string-match-p "Tasks\n.*Inherited agent task\\|Tasks\n.*\n.*Inherited agent task" text))))))
+      (when-let* ((buf (get-file-buffer f-a))) (kill-buffer buf))
+      (delete-directory dir t))))
+
+(ert-deftest orgx-denote-no-duplicate-agenda-mode-advice-test ()
+  "orgx-denote does not add duplicate mode-repair advice when orgx already did."
+  (should-not (and (advice-member-p #'orgx--ensure-agenda-file-buffer-mode
+                                    'org-get-agenda-file-buffer)
+                   (advice-member-p #'orgx-denote--ensure-agenda-file-buffer-mode
+                                    'org-get-agenda-file-buffer))))
 
 (provide 'orgx-denote-test)
 ;;; orgx-denote-test.el ends here

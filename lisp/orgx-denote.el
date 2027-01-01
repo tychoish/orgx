@@ -16,6 +16,7 @@
 ;;; Code:
 
 (require 'seq)
+(require 'map)
 (require 'subr-x)
 (require 'outline)
 (require 'orgx-capture)
@@ -36,6 +37,7 @@
 (declare-function denote-journal-capture-timestamp "denote-journal-capture")
 
 (declare-function orgx-skip-unless-open-question "orgx")
+(declare-function orgx--ensure-agenda-file-buffer-mode "orgx")
 (declare-function gen-mapc-async "gen")
 (declare-function hitl-plan-restricted-p "hitl-plan")
 (declare-function org-agenda-prepare "org-agenda")
@@ -48,6 +50,11 @@
 (defvar org-agenda-redo-command)
 (defvar org-agenda-multi)
 (defvar org-agenda-buffer-name)
+(defvar org-agenda-use-tag-inheritance)
+(defvar org-todo-keyword-faces)
+(defvar orgx-todo-keywords)
+(defvar uniquify-buffer-name-style)
+(defvar orgx-shrink-tables)
 (defvar denote-last-path)
 (defvar org-done-keywords)
 (defvar org-not-done-keywords)
@@ -94,6 +101,44 @@
   :type '(repeat string)
   :group 'orgx-denote)
 
+(defcustom orgx-denote-agenda-warm-inhibit-vc t
+  "When non-nil, disable VC probes while bulk-warming Denote buffers."
+  :type 'boolean
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-agenda-prefilter-with-rg t
+  "When non-nil, use ripgrep (`rg') to skip Denote files with no active items.
+Files with live modified buffers are always kept.  Falls back to full
+file lists when `rg' is unavailable or reports an error."
+  :type 'boolean
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-agenda-use-tag-inheritance t
+  "Value of `org-agenda-use-tag-inheritance' for Denote agenda views.
+Setting this to nil speeds up scanning by skipping ancestor tag lookups,
+but headings will only match their own local tags."
+  :type 'boolean
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-composite-single-pass t
+  "When non-nil, render composite Denote views via single-pass collection.
+When nil, fall back to the 5-block `tags'/`tags-todo' specification."
+  :type 'boolean
+  :group 'orgx-denote)
+
+(defcustom orgx-denote-scope-exclude-tags
+  '("fiction" "manuscript" "clippings" "journal" "knitting")
+  "Default Denote tags excluded by the scoped work agenda view (`dw')."
+  :type '(repeat string)
+  :group 'orgx-denote)
+
+(defvar orgx-denote--files-cache nil
+  "Per-dispatch hash table caching Denote file lists and classifications.
+Bound dynamically during a single agenda dispatch or redo.")
+
+(defvar orgx-denote--frontmatter-read-limit 2048
+  "Maximum number of leading bytes inspected for Denote frontmatter keywords.")
+
 (defconst orgx-denote-agenda-category-width 8
   "Max width in characters for `orgx-denote-agenda-category'.")
 
@@ -123,17 +168,65 @@
 
 ;;; File discovery and classification
 
+(defun orgx-denote--cached-get (key compute)
+  "Return cached value for KEY in `orgx-denote--files-cache', or call COMPUTE."
+  (if (not orgx-denote--files-cache)
+      (funcall compute)
+    (let ((sentinel 'orgx-denote--cache-miss))
+      (let ((val (map-elt orgx-denote--files-cache key sentinel)))
+        (if (eq val sentinel)
+            (let ((computed (funcall compute)))
+              (setf (map-elt orgx-denote--files-cache key) computed)
+              computed)
+          val)))))
+
+(defun orgx-denote--call-with-files-cache (fn)
+  "Call FN with a fresh `orgx-denote--files-cache' if none is active."
+  (if orgx-denote--files-cache
+      (funcall fn)
+    (let ((orgx-denote--files-cache (make-hash-table :test #'equal)))
+      (funcall fn))))
+
 (defun orgx-denote-files ()
   "Return every .org file across all directories in `denote-directories'.
-Computed fresh on each call so newly added notes are picked up."
+Computed fresh on each call outside a cached agenda dispatch so newly
+added notes are picked up."
   (when (fboundp 'denote-directories)
-    (thread-last
-      (denote-directories)
-      (seq-mapcat (lambda (dir) (directory-files-recursively dir "\\.org\\'"))))))
+    (orgx-denote--cached-get
+     'all-files
+     (lambda ()
+       (thread-last
+         (denote-directories)
+         (seq-mapcat (lambda (dir) (directory-files-recursively dir "\\.org\\'"))))))))
+
+(defun orgx-denote--parse-frontmatter-keywords (keys)
+  "Parse Org keyword values for KEYS from current buffer before first heading.
+Returns an alist mapping uppercased key names to lists of raw value strings.
+Avoids initializing `org-mode' or invoking `org-collect-keywords'."
+  (let* ((key-re (regexp-opt keys t))
+         (line-re (concat "^#\\+" key-re ":[ \t]*\\(.*\\)$"))
+         (case-fold-search t)
+         (limit (save-excursion
+                  (goto-char (point-min))
+                  (if (re-search-forward "^\\*+ " nil t)
+                      (match-beginning 0)
+                    (point-max))))
+         result)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward line-re limit t)
+        (let* ((k (upcase (match-string-no-properties 1)))
+               (v (string-trim (match-string-no-properties 2)))
+               (entry (assoc k result)))
+          (if entry
+              (setcdr entry (cons v (cdr entry)))
+            (push (list k v) result)))))
+    (mapcar (lambda (entry) (cons (car entry) (nreverse (cdr entry)))) result)))
 
 (defun orgx-denote--frontmatter-matches-p (statuses tags)
   "Return non-nil if current buffer matches STATUSES or TAGS in frontmatter."
-  (let* ((kws (org-collect-keywords '("EXECUTION_STATUS" "STATUS" "FILETAGS")))
+  (let* ((kws (orgx-denote--parse-frontmatter-keywords
+               '("EXECUTION_STATUS" "STATUS" "FILETAGS")))
          (status (or (car (alist-get "EXECUTION_STATUS" kws nil nil #'string-equal))
                      (car (alist-get "STATUS" kws nil nil #'string-equal))))
          (filetags (alist-get "FILETAGS" kws nil nil #'string-equal)))
@@ -144,24 +237,39 @@ Computed fresh on each call so newly added notes are picked up."
                            (seq-some (lambda (tag) (member tag ft)) tags)))
                        filetags)))))
 
+(defun orgx-denote--file-keywords (file)
+  "Return filename keywords for FILE without starting `org-mode'."
+  (if (fboundp 'denote-retrieve-filename-keywords-as-list)
+      (denote-retrieve-filename-keywords-as-list file)
+    (when (string-match "__\\([a-zA-Z0-9_]+\\)\\."
+                        (file-name-nondirectory file))
+      (split-string (match-string 1 (file-name-nondirectory file)) "_"))))
+
+(defun orgx-denote--file-signature (file)
+  "Return denote signature string for FILE, or empty string if absent."
+  (or (and (stringp file)
+           (if (fboundp 'denote-retrieve-filename-signature)
+               (denote-retrieve-filename-signature file)
+             (when (string-match "==\\([0-9a-zA-Z]+\\)--"
+                                 (file-name-nondirectory file))
+               (match-string 1 (file-name-nondirectory file)))))
+      ""))
+
 (defun orgx-denote--file-matches-p (file statuses tags)
   "Return non-nil if FILE matches TAGS in filename or STATUSES/TAGS frontmatter."
   (when (and file (file-exists-p file))
-    (let ((kws (if (fboundp 'denote-retrieve-filename-keywords-as-list)
-                   (denote-retrieve-filename-keywords-as-list file)
-                 (when (string-match "__\\([a-zA-Z0-9_]+\\)\\."
-                                     (file-name-nondirectory file))
-                   (split-string (match-string 1 (file-name-nondirectory file)) "_")))))
-      (or (seq-some (lambda (tag) (member tag kws)) tags)
-          (if-let* ((buf (get-file-buffer file)))
-              (with-current-buffer buf
-                (unless (derived-mode-p 'org-mode)
-                  (org-mode))
-                (orgx-denote--frontmatter-matches-p statuses tags))
-            (with-temp-buffer
-              (insert-file-contents file nil 0 1024)
-              (delay-mode-hooks (org-mode))
-              (orgx-denote--frontmatter-matches-p statuses tags)))))))
+    (orgx-denote--cached-get
+     (list 'file-matches file statuses tags)
+     (lambda ()
+       (let ((kws (orgx-denote--file-keywords file)))
+         (or (seq-some (lambda (tag) (member tag kws)) tags)
+             (if-let* ((buf (get-file-buffer file)))
+                 (with-current-buffer buf
+                   (org-with-wide-buffer
+                    (orgx-denote--frontmatter-matches-p statuses tags)))
+               (with-temp-buffer
+                 (insert-file-contents file nil 0 orgx-denote--frontmatter-read-limit)
+                 (orgx-denote--frontmatter-matches-p statuses tags)))))))))
 
 (defun orgx-denote-file-completed-p (file)
   "Return non-nil if FILE represents a closed or completed denote note.
@@ -188,7 +296,8 @@ Honors `orgx-denote-agenda-suppress-completed' and
 
 (defun orgx-denote--buffer-plan-p ()
   "Return non-nil if current buffer is tagged as a plan or tracker."
-  (when-let* ((filetags (alist-get "FILETAGS" (org-collect-keywords '("FILETAGS"))
+  (when-let* ((filetags (alist-get "FILETAGS"
+                                   (orgx-denote--parse-frontmatter-keywords '("FILETAGS"))
                                    nil nil #'string-equal)))
     (seq-some (lambda (raw)
                 (let ((tags (split-string raw "[: \t]+" t)))
@@ -198,10 +307,7 @@ Honors `orgx-denote-agenda-suppress-completed' and
 (defun orgx-denote-plan-file-p (file)
   "Return non-nil if FILE represents a plan or tracker note."
   (when (and file (file-exists-p file))
-    (let ((kws (if (fboundp 'denote-retrieve-filename-keywords-as-list)
-                   (denote-retrieve-filename-keywords-as-list file)
-                 (when (string-match "__\\([a-zA-Z0-9_]+\\)\\." (file-name-nondirectory file))
-                   (split-string (match-string 1 (file-name-nondirectory file)) "_"))))
+    (let ((kws (orgx-denote--file-keywords file))
           (base (file-name-nondirectory file)))
       (or (member "plan" kws)
           (member "tracker" kws)
@@ -209,45 +315,172 @@ Honors `orgx-denote-agenda-suppress-completed' and
           (string-match-p "_tracker" base)
           (if-let* ((buf (get-file-buffer file)))
               (with-current-buffer buf
-                (unless (derived-mode-p 'org-mode)
-                  (org-mode))
-                (orgx-denote--buffer-plan-p))
+                (org-with-wide-buffer
+                 (orgx-denote--buffer-plan-p)))
             (with-temp-buffer
-              (insert-file-contents file nil 0 1024)
-              (delay-mode-hooks (org-mode))
+              (insert-file-contents file nil 0 orgx-denote--frontmatter-read-limit)
               (orgx-denote--buffer-plan-p)))))))
 
 (defun orgx-denote-active-files ()
   "Return all denote files that are neither completed nor halted."
-  (seq-remove (lambda (f)
-                (or (orgx-denote-file-completed-p f)
-                    (orgx-denote-file-halted-p f)))
-              (orgx-denote-files)))
+  (orgx-denote--cached-get
+   'active-files
+   (lambda ()
+     (seq-remove (lambda (f)
+                   (or (orgx-denote-file-completed-p f)
+                       (orgx-denote-file-halted-p f)))
+                 (orgx-denote-files)))))
 
 (defun orgx-denote-closed-files ()
   "Return closed Denote files, including notes tagged x.
 Computed on each call so agenda redo picks up newly closed notes."
-  (seq-filter #'orgx-denote-file-completed-p (orgx-denote-files)))
+  (orgx-denote--cached-get
+   'closed-files
+   (lambda ()
+     (seq-filter #'orgx-denote-file-completed-p (orgx-denote-files)))))
 
 (defun orgx-denote-composite-files ()
   "Return files to include in the denote composite agenda view.
 Honors `orgx-denote-agenda-suppress-completed' and
 `orgx-denote-agenda-suppress-halted'."
-  (seq-remove #'orgx-denote-file-suppressed-p (orgx-denote-files)))
+  (orgx-denote--cached-get
+   (list 'composite-files
+         orgx-denote-agenda-suppress-completed
+         orgx-denote-agenda-suppress-halted)
+   (lambda ()
+     (seq-remove #'orgx-denote-file-suppressed-p (orgx-denote-files)))))
 
 (defun orgx-denote-completed-plan-files ()
   "Return all denote files that are completed plans or trackers."
-  (seq-filter (lambda (f)
-                (and (orgx-denote-plan-file-p f)
-                     (orgx-denote-file-completed-p f)))
-              (orgx-denote-files)))
+  (orgx-denote--cached-get
+   'completed-plan-files
+   (lambda ()
+     (seq-filter (lambda (f)
+                   (and (orgx-denote-plan-file-p f)
+                        (orgx-denote-file-completed-p f)))
+                 (orgx-denote-files)))))
 
 (defun orgx-denote-halted-plan-files ()
   "Return denote plan or tracker files that are halted, paused, or abandoned."
-  (seq-filter (lambda (f)
-                (and (orgx-denote-plan-file-p f)
-                     (orgx-denote-file-halted-p f)))
-              (orgx-denote-files)))
+  (orgx-denote--cached-get
+   'halted-plan-files
+   (lambda ()
+     (seq-filter (lambda (f)
+                   (and (orgx-denote-plan-file-p f)
+                        (orgx-denote-file-halted-p f)))
+                 (orgx-denote-files)))))
+
+(cl-defun orgx-denote-scoped-files (&key signature-prefixes exclude-tags include-tags
+                                         (suppress t) prefilter)
+  "Return Denote files filtered by signature prefixes and tags.
+SIGNATURE-PREFIXES is a list of leading signature strings (e.g. (\"2\" \"7\")).
+When non-nil, only notes whose signature starts with a prefix match.
+EXCLUDE-TAGS drops notes having any listed filename keyword.
+INCLUDE-TAGS keeps only notes having at least one listed filename keyword.
+When SUPPRESS is non-nil (default), exclude completed and halted notes.
+When PREFILTER is non-nil, narrow via `orgx-denote-prefilter-active-files'."
+  (let* ((cache-key (list 'scoped-files
+                          signature-prefixes exclude-tags include-tags suppress
+                          orgx-denote-agenda-suppress-completed
+                          orgx-denote-agenda-suppress-halted))
+         (files
+          (orgx-denote--cached-get
+           cache-key
+           (lambda ()
+             (seq-filter
+              (lambda (file)
+                (let ((sig (and signature-prefixes (orgx-denote--file-signature file)))
+                      (kws (and (or exclude-tags include-tags)
+                                (orgx-denote--file-keywords file))))
+                  (and (or (null signature-prefixes)
+                           (seq-some (lambda (prefix) (string-prefix-p prefix sig))
+                                     signature-prefixes))
+                       (or (null include-tags)
+                           (seq-some (lambda (tag) (member tag kws)) include-tags))
+                       (or (null exclude-tags)
+                           (not (seq-some (lambda (tag) (member tag kws)) exclude-tags)))
+                       (or (not suppress)
+                           (not (orgx-denote-file-suppressed-p file))))))
+              (orgx-denote-files))))))
+    (if prefilter
+        (orgx-denote-prefilter-active-files files)
+      files)))
+
+(defun orgx-denote--active-todo-keywords ()
+  "Return deduplicated non-done TODO keyword names for agenda prefiltering."
+  (let ((defaults '("TODO" "INPROGRESS" "BLOCKED" "HOLD"
+                    "QUESTION" "CONSIDER" "MUST" "PAUSED" "SCHEDULED"))
+        (configured (or (bound-and-true-p org-not-done-keywords)
+                        (when-let* ((seqs (bound-and-true-p orgx-todo-keywords)))
+                          (seq-mapcat
+                           (lambda (seq)
+                             (let (out)
+                               (catch 'done
+                                 (dolist (kw (cdr seq))
+                                   (if (equal kw "|")
+                                       (throw 'done (nreverse out))
+                                     (when (stringp kw)
+                                       (push (replace-regexp-in-string "(.*\\'" "" kw)
+                                             out)))))))
+                           seqs)))))
+    (delete-dups (append defaults configured))))
+
+(defun orgx-denote--rg-active-pattern ()
+  "Return ripgrep regex matching headings with active TODOs or `:question:'."
+  (let ((kws (mapconcat #'regexp-quote (orgx-denote--active-todo-keywords) "|")))
+    (concat "^\\*+ (?:(?:" kws ")(?:[ \\t]|$)|.*:question:)")))
+
+(defun orgx-denote--rg-denote-hits ()
+  "Return hash table of `.org' paths under `denote-directories' with matches.
+Matches active TODOs or `:question:' tags via ripgrep.  Returns nil if `rg'
+is unavailable, disabled, or exits with an error."
+  (when (and orgx-denote-agenda-prefilter-with-rg
+             (fboundp 'denote-directories)
+             (executable-find "rg"))
+    (let ((dirs (seq-filter #'file-directory-p
+                            (mapcar #'expand-file-name (denote-directories)))))
+      (when dirs
+        (orgx-denote--cached-get
+         (list 'rg-hits dirs (orgx-denote--rg-active-pattern))
+         (lambda ()
+           (let ((pattern (orgx-denote--rg-active-pattern)))
+             (with-temp-buffer
+               (let ((status (apply #'call-process
+                                    "rg" nil t nil
+                                    "-l" "--no-messages" "--glob" "*.org"
+                                    "-e" pattern dirs)))
+                 (cond
+                  ((memq status '(0 1))
+                   (let ((table (make-hash-table :test #'equal)))
+                     (dolist (line (split-string (buffer-string) "\n" t))
+                       (setf (map-elt table (expand-file-name line)) t))
+                     table))
+                  (t nil)))))))))))
+
+(defun orgx-denote-prefilter-active-files (files)
+  "Filter FILES using ripgrep to those likely to hold active TODOs or questions.
+Files with live modified buffers and files outside `denote-directories' are
+always retained.  Returns FILES unchanged if prefiltering is disabled or
+unavailable."
+  (let ((hits (orgx-denote--rg-denote-hits)))
+    (if (not hits)
+        files
+      (let ((roots (when (fboundp 'denote-directories)
+                     (mapcar (lambda (d) (file-name-as-directory (expand-file-name d)))
+                             (denote-directories)))))
+        (seq-filter
+         (lambda (file)
+           (let* ((expanded (expand-file-name file))
+                  (buf (get-file-buffer expanded))
+                  (in-denote (seq-some (lambda (r) (string-prefix-p r expanded)) roots)))
+             (or (not in-denote)
+                 (and buf (buffer-modified-p buf))
+                 (map-elt hits expanded))))
+         files)))))
+
+(defun orgx-denote-composite-agenda-files ()
+  "Return unsuppressed Denote files prefiltered for active composite items."
+  (orgx-denote-prefilter-active-files (orgx-denote-composite-files)))
 
 (defun orgx-denote-skip-if-completed-note ()
   "Skip the current heading if visiting a suppressed denote note."
@@ -284,6 +517,7 @@ signature, and formats the sequence category."
   `((org-agenda-files ,(or files-form '(orgx-denote-files)))
     (org-agenda-skip-function-global nil)
     (org-agenda-overriding-header ,header)
+    (org-agenda-use-tag-inheritance ,orgx-denote-agenda-use-tag-inheritance)
     (org-agenda-sorting-strategy '(user-defined-up))
     (org-agenda-cmp-user-defined #'orgx-denote-agenda-cmp-signature)
     (org-agenda-prefix-format '((todo . " %i %-8(orgx-denote-agenda-category) ")
@@ -291,7 +525,7 @@ signature, and formats the sequence category."
 
 ;;; Buffer warming and asynchronous agenda execution
 
-(defcustom orgx-denote-agenda-warm-chunk-size 1
+(defcustom orgx-denote-agenda-warm-chunk-size 5
   "Number of denote buffers to open per timer tick during background warming."
   :type 'natnum
   :group 'orgx-denote)
@@ -301,17 +535,61 @@ signature, and formats the sequence category."
   :type 'number
   :group 'orgx-denote)
 
+(defvar orgx-denote--warm-buffer-table nil
+  "Hash table mapping expanded file names to live buffers during bulk warming.")
+
+(defun orgx-denote--build-buffer-table ()
+  "Return a hash table mapping live visiting file names to buffers."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (buf (buffer-list))
+      (when-let* ((name (buffer-file-name buf)))
+        (setf (map-elt table (expand-file-name name)) buf)))
+    table))
+
 (defun orgx-denote--file-warmed-p (file)
   "Return non-nil if FILE is visited in a live buffer derived from `org-mode'."
-  (when-let* ((buf (get-file-buffer file)))
+  (when-let* ((buf (if orgx-denote--warm-buffer-table
+                       (map-elt orgx-denote--warm-buffer-table (expand-file-name file))
+                     (get-file-buffer file))))
     (and (buffer-live-p buf)
          (with-current-buffer buf
            (derived-mode-p 'org-mode)))))
 
+(defun orgx-denote--call-in-fast-warm-env (fn)
+  "Call FN with settings tuned for bulk background Denote file opening."
+  (let ((vc-handled-backends (if orgx-denote-agenda-warm-inhibit-vc
+                                 nil
+                               vc-handled-backends))
+        (uniquify-buffer-name-style nil)
+        (orgx-shrink-tables nil)
+        (gc-cons-threshold (max gc-cons-threshold (* 64 1024 1024)))
+        (orgx-denote--warm-buffer-table (or orgx-denote--warm-buffer-table
+                                            (orgx-denote--build-buffer-table)))
+        (orig-find-buffer-visiting (symbol-function 'find-buffer-visiting)))
+    ;; Avoid O(N^2) linear scans across `buffer-list' during large batches.
+    (cl-letf (((symbol-function 'find-buffer-visiting)
+               (lambda (filename &optional predicate)
+                 (if (or predicate find-file-visit-truename (null filename))
+                     (funcall orig-find-buffer-visiting filename predicate)
+                   (let ((buf (map-elt orgx-denote--warm-buffer-table
+                                       (expand-file-name filename))))
+                     (if (and buf (buffer-live-p buf))
+                         buf
+                       (let ((found (funcall orig-find-buffer-visiting filename)))
+                         (when found
+                           (setf (map-elt orgx-denote--warm-buffer-table
+                                          (expand-file-name filename))
+                                 found))
+                         found)))))))
+      (funcall fn))))
+
 (defun orgx-denote--visit-file (file)
   "Safely visit FILE in the background and bury its buffer."
   (when (and file (stringp file) (file-exists-p file))
-    (let ((buf (get-file-buffer file)))
+    (let* ((expanded (expand-file-name file))
+           (buf (if orgx-denote--warm-buffer-table
+                    (map-elt orgx-denote--warm-buffer-table expanded)
+                  (get-file-buffer file))))
       (if (buffer-live-p buf)
           (with-current-buffer buf
             (unless (derived-mode-p 'org-mode)
@@ -323,12 +601,19 @@ signature, and formats the sequence category."
               (enable-dir-local-variables (if (and (fboundp 'hitl-plan-restricted-p)
                                                    (hitl-plan-restricted-p))
                                               nil
-                                            enable-dir-local-variables)))
+                                            enable-dir-local-variables))
+              (vc-handled-backends (if orgx-denote-agenda-warm-inhibit-vc
+                                       nil
+                                     vc-handled-backends))
+              (uniquify-buffer-name-style nil)
+              (orgx-shrink-tables nil))
           (when-let* ((new-buf (find-file-noselect file)))
             (when (buffer-live-p new-buf)
               (with-current-buffer new-buf
                 (unless (derived-mode-p 'org-mode)
                   (org-mode)))
+              (when orgx-denote--warm-buffer-table
+                (setf (map-elt orgx-denote--warm-buffer-table expanded) new-buf))
               (bury-buffer new-buf))))))))
 
 ;;;###autoload
@@ -343,68 +628,79 @@ Batches run through `gen-mapc-async'.  If all FILES are already open in
 buffers in `org-mode' (or in noninteractive batch mode), calls ON-DONE
 immediately."
   (let* ((all (seq-filter #'stringp (mapcar #'expand-file-name files)))
-         (cold (seq-filter (lambda (f) (not (orgx-denote--file-warmed-p f))) all)))
+         (buf-table (orgx-denote--build-buffer-table))
+         (cold (let ((orgx-denote--warm-buffer-table buf-table))
+                 (seq-filter (lambda (f) (not (orgx-denote--file-warmed-p f))) all))))
     (if (or noninteractive (null cold))
         (progn
           (when (and noninteractive cold)
-            (mapc #'orgx-denote--visit-file cold))
+            (let ((orgx-denote--warm-buffer-table buf-table))
+              (orgx-denote--call-in-fast-warm-env
+               (lambda () (mapc #'orgx-denote--visit-file cold)))))
           (when on-done (funcall on-done)))
       (message "Warming %d Denote file%s for %s..."
                (length cold) (if (= (length cold) 1) "" "s") (or label "agenda"))
-      (if (fboundp 'gen-mapc-async)
-          (gen-mapc-async
-           #'orgx-denote--visit-file
-           cold
-           :chunk-size (max 1 (or chunk-size 5))
-           :idle nil
-           :delay (or delay 0.02)
-           :name (format "orgx-denote-warm%s" (if label (format ":%s" label) ""))
-           :on-progress (lambda (done total)
-                          (when (or (= done total) (= (% done 25) 0))
-                            (message "Warming Denote files for %s: %d/%d..."
-                                     (or label "agenda") done total)))
-           :on-done (lambda ()
-                      (message "Denote files ready. Rendering %s..." (or label "agenda"))
-                      (when on-done
-                        (condition-case err
-                            (funcall on-done)
-                          (error
-                           (display-warning 'orgx-denote
-                                            (format "Error rendering %s: %s"
-                                                    (or label "agenda")
-                                                    (error-message-string err))
-                                            :error))))))
-        ;; Fallback when gen.el is not loaded
-        (letrec ((rem cold)
-                 (total (length cold))
-                 (done-count 0)
-                 (step
-                  (lambda ()
-                    (let ((count 0)
-                          (limit (max 1 (or chunk-size 5))))
-                      (while (and rem (< count limit))
-                        (condition-case err
-                            (orgx-denote--visit-file (pop rem))
-                          (error (display-warning 'orgx-denote
-                                                  (error-message-string err) :warning)))
-                        (cl-incf count)
-                        (cl-incf done-count))
-                      (message "Warming Denote files for %s: %d/%d..."
-                               (or label "agenda") done-count total)
-                      (if (null rem)
-                          (progn
-                            (message "Denote files ready. Rendering %s..." (or label "agenda"))
-                            (when on-done
-                              (condition-case err
-                                  (funcall on-done)
-                                (error
-                                 (display-warning 'orgx-denote
-                                                  (format "Error rendering %s: %s"
-                                                          (or label "agenda")
-                                                          (error-message-string err))
-                                                  :error)))))
-                        (run-at-time (or delay 0.02) nil step))))))
-          (run-at-time (or delay 0.02) nil step))))))
+      (let ((visit-one (lambda (f)
+                         (let ((orgx-denote--warm-buffer-table buf-table))
+                           (orgx-denote--call-in-fast-warm-env
+                            (lambda () (orgx-denote--visit-file f)))))))
+        (if (fboundp 'gen-mapc-async)
+            (gen-mapc-async
+             visit-one
+             cold
+             :chunk-size (max 1 (or chunk-size 5))
+             :idle nil
+             :delay (or delay 0.005)
+             :name (format "orgx-denote-warm%s" (if label (format ":%s" label) ""))
+             :on-progress (lambda (done total)
+                            (when (or (= done total) (= (% done 25) 0))
+                              (message "Warming Denote files for %s: %d/%d..."
+                                       (or label "agenda") done total)))
+             :on-done (lambda ()
+                        (message "Denote files ready. Rendering %s..." (or label "agenda"))
+                        (when on-done
+                          (condition-case err
+                              (funcall on-done)
+                            (error
+                             (display-warning 'orgx-denote
+                                              (format "Error rendering %s: %s"
+                                                      (or label "agenda")
+                                                      (error-message-string err))
+                                              :error))))))
+          ;; Fallback when gen.el is not loaded
+          (letrec ((rem cold)
+                   (total (length cold))
+                   (done-count 0)
+                   (step
+                    (lambda ()
+                      (let ((count 0)
+                            (limit (max 1 (or chunk-size 5)))
+                            (orgx-denote--warm-buffer-table buf-table))
+                        (orgx-denote--call-in-fast-warm-env
+                         (lambda ()
+                           (while (and rem (< count limit))
+                             (condition-case err
+                                 (orgx-denote--visit-file (pop rem))
+                               (error (display-warning 'orgx-denote
+                                                       (error-message-string err) :warning)))
+                             (cl-incf count)
+                             (cl-incf done-count))))
+                        (message "Warming Denote files for %s: %d/%d..."
+                                 (or label "agenda") done-count total)
+                        (if (null rem)
+                            (progn
+                              (message "Denote files ready. Rendering %s..." (or label "agenda"))
+                              (when on-done
+                                (condition-case err
+                                    (funcall on-done)
+                                  (error
+                                   (display-warning 'orgx-denote
+                                                    (format "Error rendering %s: %s"
+                                                            (or label "agenda")
+                                                            (error-message-string err))
+                                                    :error)))))
+                          (run-at-time (or delay 0.005) nil step))))))
+            (run-at-time (or delay 0.005) nil step)))))))
 
 ;;;###autoload
 (defun orgx-denote-agenda-todos ()
@@ -485,7 +781,7 @@ Returned plist has keys :file, :name, :title, :signature, :marker,
              (list :file file
                    :name (file-name-nondirectory file)
                    :title (or (car (alist-get "TITLE"
-                                              (org-collect-keywords '("TITLE"))
+                                              (orgx-denote--parse-frontmatter-keywords '("TITLE"))
                                               nil nil #'string-equal))
                               (file-name-base file))
                    :signature (and (fboundp 'denote-retrieve-filename-signature)
@@ -569,12 +865,144 @@ With prefix ARG, scans `org-agenda-files' instead."
                                   `(org-lprops ,lprops))))))
      :label "todo-files")))
 
+(defconst orgx-denote--composite-headers
+  '("Human questions"
+    "Pending Considerations"
+    "Active Tasks"
+    "Tasks"
+    "Agent tasks")
+  "Section headers for the composite Denote agenda view.")
+
+(defconst orgx-denote--composite-blocks
+  '((tags "+question|TODO=\"QUESTION\""
+          ((org-agenda-skip-function #'orgx-skip-unless-open-question)
+           (org-agenda-overriding-header "Human questions")))
+    (tags-todo "TODO=\"CONSIDER\"|TODO=\"MUST\""
+               ((org-agenda-overriding-header "Pending Considerations")))
+    (tags-todo "TODO=\"INPROGRESS\"|TODO=\"PAUSED\"|TODO=\"SCHEDULED\"|TODO=\"BLOCKED\""
+               ((org-agenda-overriding-header "Active Tasks")))
+    (tags-todo "-agent-question-TODO=\"QUESTION\""
+               ((org-agenda-overriding-header "Tasks")))
+    (tags-todo "+agent-question-TODO=\"QUESTION\"-TODO=\"CONSIDER\"-TODO=\"MUST\"-TODO=\"INPROGRESS\"-TODO=\"PAUSED\"-TODO=\"SCHEDULED\"-TODO=\"BLOCKED\""
+               ((org-agenda-overriding-header "Agent tasks"))))
+  "Shared agenda blocks for composite Denote views.")
+
+(defun orgx-denote--composite-format-entry (file sig heading todo tags marker)
+  "Format one composite agenda entry line with standard Org text properties.
+FILE is the source path, SIG its Denote signature, HEADING raw text,
+TODO keyword (or nil), TAGS list, and MARKER the heading marker."
+  (let* ((cat (string-pad
+               (truncate-string-to-width sig orgx-denote-agenda-category-width nil nil "…")
+               orgx-denote-agenda-category-width))
+         (todo-face (and todo
+                         (or (cdr (assoc todo (bound-and-true-p org-todo-keyword-faces)))
+                             'org-todo)))
+         (todo-str (if todo (concat (propertize todo 'face todo-face) " ") ""))
+         (tags-str (if tags
+                       (concat "  " (propertize (concat ":" (string-join tags ":") ":")
+                                                'face 'org-tag))
+                     ""))
+         (line (concat "  " cat " " todo-str heading tags-str "\n")))
+    (add-text-properties
+     0 (length line)
+     (list 'org-marker marker
+           'org-hd-marker marker
+           'org-category file
+           'tags tags
+           'todo-state todo
+           'type "tags"
+           'priority 0
+           'txt heading
+           'mouse-face 'highlight
+           'help-echo (format "%s - %s" file heading))
+     line)
+    line))
+
+(defun orgx-denote--composite-collect-file (file buckets)
+  "Scan FILE once and push matching heading records into vector BUCKETS."
+  (when (and (stringp file) (string-suffix-p ".org" file) (file-readable-p file))
+    (when-let* ((buf (org-get-agenda-file-buffer file)))
+      (let ((sig (orgx-denote--file-signature file))
+            (local-only (not orgx-denote-agenda-use-tag-inheritance)))
+        (with-current-buffer buf
+          (org-with-wide-buffer
+           (let ((not-done (or org-not-done-keywords
+                               (seq-remove (lambda (kw) (member kw org-done-keywords))
+                                           org-todo-keywords-1))))
+             (goto-char (point-min))
+             (while (outline-next-heading)
+               (let* ((todo (org-get-todo-state))
+                      (open-p (and todo (member todo not-done)))
+                      (tags (org-get-tags nil local-only))
+                      (has-q (or (equal todo "QUESTION") (member "question" tags)))
+                      (has-agent (member "agent" tags)))
+                 (when (or open-p has-q)
+                   (let* ((marker nil)
+                          (entry nil)
+                          (push-to
+                           (lambda (idx)
+                             (unless entry
+                               (setq marker (point-marker)
+                                     entry (cons sig
+                                                 (orgx-denote--composite-format-entry
+                                                  file sig
+                                                  (org-get-heading t t t t)
+                                                  todo tags marker))))
+                             (push entry (aref buckets idx)))))
+                     ;; 0: Human questions
+                     (when (and has-q
+                                (null (save-excursion (orgx-skip-unless-open-question))))
+                       (funcall push-to 0))
+                     ;; 1: Pending Considerations
+                     (when (and open-p (member todo '("CONSIDER" "MUST")))
+                       (funcall push-to 1))
+                     ;; 2: Active Tasks
+                     (when (and open-p
+                                (member todo '("INPROGRESS" "PAUSED" "SCHEDULED" "BLOCKED")))
+                       (funcall push-to 2))
+                     ;; 3: Tasks (non-agent, non-question)
+                     (when (and open-p (not has-agent) (not has-q))
+                       (funcall push-to 3))
+                     ;; 4: Agent tasks
+                     (when (and open-p has-agent (not has-q)
+                                (not (member todo '("CONSIDER" "MUST" "INPROGRESS"
+                                                    "PAUSED" "SCHEDULED" "BLOCKED"))))
+                       (funcall push-to 4)))))))))))))
+
+;;;###autoload
+(defun orgx-denote-agenda-composite-view (&optional match)
+  "Render the 5-section Denote composite agenda in a single pass over files.
+Scans `org-agenda-files' once per file and buckets entries under
+`orgx-denote--composite-headers', sorted by Denote signature.
+MATCH is accepted for compatibility with `org-agenda-custom-commands'."
+  (org-agenda-prepare "Denote Composite Agenda")
+  (orgx-denote--call-with-files-cache
+   (lambda ()
+     (let* ((files (org-agenda-files nil 'ifmode))
+            (buckets (make-vector 5 nil)))
+       (seq-do (lambda (f) (orgx-denote--composite-collect-file f buckets)) files)
+       (let ((inhibit-read-only t))
+         (dotimes (i 5)
+           (let ((header (nth i orgx-denote--composite-headers))
+                 (items (sort (aref buckets i)
+                              (lambda (a b) (string< (car a) (car b))))))
+             (insert (propertize header 'face 'org-agenda-structure) "\n")
+             (seq-do (lambda (item) (insert (cdr item))) items)))
+         (setq org-agenda-redo-command `(orgx-denote-agenda-composite-view ,match))
+         (add-text-properties (point-min) (point-max)
+                              `(org-redo-cmd ,org-agenda-redo-command))))))
+  (unless org-agenda-multi
+    (goto-char (point-min))
+    (org-agenda-fit-window-to-buffer)
+    (org-agenda-finalize)))
+
 (defconst orgx-denote-agenda-commands
   `(("d" . "denote database files")
     ("da" "Denote Agenda" todo ""
      ,(orgx-denote-agenda-settings "Denote Agenda: All"))
     ("df" "Denote Files with Active TODOs" orgx-denote-agenda-todo-files-view ""
-     ,(orgx-denote-agenda-settings "Denote Files with Active TODOs" '(orgx-denote-composite-files)))
+     ,(orgx-denote-agenda-settings "Denote Files with Active TODOs"
+                                   '(orgx-denote-composite-agenda-files)))
     ("dz" "Closed Denote Files with Unresolved TODOs"
      orgx-denote-agenda-todo-files-view ""
      ,(orgx-denote-agenda-settings "Closed Denote Files with Unresolved TODOs"
@@ -597,18 +1025,37 @@ With prefix ARG, scans `org-agenda-files' instead."
              (org-agenda-overriding-header "Human Questions"))))
      ,(orgx-denote-agenda-settings nil))
     ("dc" "Denote Composite Agenda"
-     ((tags "+question|TODO=\"QUESTION\""
-            ((org-agenda-skip-function #'orgx-skip-unless-open-question)
-             (org-agenda-overriding-header "Human questions")))
-      (tags-todo "TODO=\"CONSIDER\"|TODO=\"MUST\""
-                 ((org-agenda-overriding-header "Pending Considerations")))
-      (tags-todo "TODO=\"INPROGRESS\"|TODO=\"PAUSED\"|TODO=\"SCHEDULED\"|TODO=\"BLOCKED\""
-                 ((org-agenda-overriding-header "Active Tasks")))
-      (tags-todo "-agent-question-TODO=\"QUESTION\""
-                 ((org-agenda-overriding-header "Tasks")))
-      (tags-todo "+agent-question-TODO=\"QUESTION\"-TODO=\"CONSIDER\"-TODO=\"MUST\"-TODO=\"INPROGRESS\"-TODO=\"PAUSED\"-TODO=\"SCHEDULED\"-TODO=\"BLOCKED\""
-                 ((org-agenda-overriding-header "Agent tasks"))))
-     ,(orgx-denote-agenda-settings nil '(orgx-denote-composite-files)))
+     orgx-denote-agenda-composite-view ""
+     ,(orgx-denote-agenda-settings nil '(orgx-denote-composite-agenda-files)))
+    ("d7" "Denote Agent & Plans (sig 7*)"
+     orgx-denote-agenda-composite-view ""
+     ,(orgx-denote-agenda-settings "Agent & Plans (sig 7*)"
+                                   '(orgx-denote-scoped-files :signature-prefixes '("7")
+                                                              :prefilter t)))
+    ("d2" "Denote Engineering & Scope (sig 2*)"
+     orgx-denote-agenda-composite-view ""
+     ,(orgx-denote-agenda-settings "Engineering & Scope (sig 2*)"
+                                   '(orgx-denote-scoped-files :signature-prefixes '("2")
+                                                              :prefilter t)))
+    ("dw" "Denote Work Scoped (sig 2*,7*, filtered)"
+     orgx-denote-agenda-composite-view ""
+     ,(orgx-denote-agenda-settings
+       "Work Scoped (sig 2*,7*)"
+       '(orgx-denote-scoped-files :signature-prefixes '("2" "7")
+                                  :exclude-tags orgx-denote-scope-exclude-tags
+                                  :prefilter t)))
+    ("dp" "Denote Writing & Manuscripts (sig 4*,5*)"
+     orgx-denote-agenda-composite-view ""
+     ,(orgx-denote-agenda-settings "Writing & Manuscripts (sig 4*,5*)"
+                                   '(orgx-denote-scoped-files :signature-prefixes '("4" "5")
+                                                              :prefilter t)))
+    ("de" "Denote Essays & Research (sig 1*,3*, no clippings)"
+     orgx-denote-agenda-composite-view ""
+     ,(orgx-denote-agenda-settings
+       "Essays & Research (sig 1*,3*)"
+       '(orgx-denote-scoped-files :signature-prefixes '("1" "3")
+                                  :exclude-tags '("clippings")
+                                  :prefilter t)))
     ("dx" "Completed Plans"
      ((tags "+question|TODO=\"QUESTION\""
             ((org-agenda-skip-function #'orgx-skip-unless-open-question)
@@ -634,14 +1081,56 @@ With prefix ARG, scans `org-agenda-files' instead."
   "List of Denote agenda commands for `org-agenda-custom-commands'.")
 
 ;;;###autoload
+(defun orgx-denote-agenda-for-signature (prefixes &optional exclude-tags)
+  "Open a composite Denote agenda restricted to signature PREFIXES.
+PREFIXES is a list of leading signature strings.  Optional EXCLUDE-TAGS
+drops notes matching those filename keywords.  Interactively, prompt for
+comma-separated signature prefixes and optional excluded tags."
+  (interactive
+   (let* ((all-sigs (delete-dups
+                     (seq-filter (lambda (s) (not (string-empty-p s)))
+                                 (mapcar #'orgx-denote--file-signature
+                                         (orgx-denote-files)))))
+          (choices (delete-dups
+                    (append (seq-map (lambda (s) (substring s 0 1)) all-sigs)
+                            (seq-map (lambda (s) (substring s 0 (min 2 (length s)))) all-sigs))))
+          (selected (completing-read-multiple "Signature prefix(es): " (sort choices #'string<)))
+          (excluded (completing-read-multiple "Exclude tag(s) (optional): " nil)))
+     (list selected (seq-remove #'string-empty-p excluded))))
+  (orgx-denote--call-with-files-cache
+   (lambda ()
+     (let* ((files (orgx-denote-scoped-files :signature-prefixes prefixes
+                                             :exclude-tags exclude-tags
+                                             :prefilter t))
+            (label (format "sig:%s" (string-join (or prefixes '("all")) ","))))
+       (orgx-denote-warm-buffers-and-run
+        files
+        (lambda ()
+          (let ((org-agenda-files files)
+                (org-agenda-skip-function-global nil)
+                (org-agenda-sorting-strategy '(user-defined-up))
+                (org-agenda-cmp-user-defined #'orgx-denote-agenda-cmp-signature)
+                (org-agenda-prefix-format '((todo . " %i %-8(orgx-denote-agenda-category) ")
+                                            (tags . " %i %-8(orgx-denote-agenda-category) "))))
+            (org-tags-view t "+TODO=\"TODO\"|+TODO=\"INPROGRESS\"-question")))
+        :label label)))))
+
+;;;###autoload
 (defun orgx-denote-setup-agenda-commands ()
   "Register Denote custom commands into `org-agenda-custom-commands'."
   (interactive)
   (when (boundp 'org-agenda-custom-commands)
-    (dolist (cmd orgx-denote-agenda-commands)
-      (setq org-agenda-custom-commands
-            (cons cmd (seq-remove (lambda (c) (equal (car c) (car cmd)))
-                                  org-agenda-custom-commands))))))
+    (let ((composite-keys '("dc" "d7" "d2" "dw" "dp" "de")))
+      (dolist (cmd orgx-denote-agenda-commands)
+        (let ((entry (if (and (not orgx-denote-composite-single-pass)
+                              (member (car cmd) composite-keys))
+                         (list (car cmd) (cadr cmd)
+                               orgx-denote--composite-blocks
+                               (nth 4 cmd))
+                       cmd)))
+          (setq org-agenda-custom-commands
+                (cons entry (seq-remove (lambda (c) (equal (car c) (car entry)))
+                                        org-agenda-custom-commands))))))))
 
 (defun orgx-denote--extract-command-files (entry)
   "Extract the list of files specified by custom command ENTRY, if any."
@@ -658,33 +1147,41 @@ With prefix ARG, scans `org-agenda-files' instead."
   "Warm custom agenda files before calling ORIG-FN with ARG, KEYS, RESTRICTION."
   (let* ((key-str (and keys (format "%s" keys))))
     (if key-str
-        (let* ((custom (assoc key-str (and (boundp 'org-agenda-custom-commands) org-agenda-custom-commands)))
-               (files (and (proper-list-p custom)
-                           custom (orgx-denote--extract-command-files custom)))
-               (cold (and (consp files)
-                          (seq-filter (lambda (f) (and (stringp f) (not (orgx-denote--file-warmed-p f)))) files))))
-          (if cold
-              (let ((origin (current-buffer))
-                    (origin-window (selected-window))
-                    (commands org-agenda-custom-commands)
-                    (agenda-files org-agenda-files))
-                (orgx-denote-warm-buffers-and-run
-                 files
-                 (lambda ()
-                   (if (buffer-live-p origin)
-                       (let ((org-agenda-custom-commands commands)
-                             (org-agenda-files agenda-files))
-                         (if (window-live-p origin-window)
-                             (with-selected-window origin-window
-                               (with-current-buffer origin
-                                 (funcall orig-fn arg keys restriction)))
-                           (with-current-buffer origin
-                             (funcall orig-fn arg keys restriction))))
-                     (display-warning 'orgx-denote
-                                      "Agenda cancelled: the originating buffer was killed"
-                                      :warning)))
-                 :label key-str))
-            (funcall orig-fn arg keys restriction)))
+        (orgx-denote--call-with-files-cache
+         (lambda ()
+           (let* ((custom (assoc key-str (and (boundp 'org-agenda-custom-commands)
+                                              org-agenda-custom-commands)))
+                  (files (and (proper-list-p custom)
+                              custom (orgx-denote--extract-command-files custom)))
+                  (cold (and (consp files)
+                             (seq-filter (lambda (f)
+                                           (and (stringp f)
+                                                (not (orgx-denote--file-warmed-p f))))
+                                         files)))
+                  (cache orgx-denote--files-cache))
+             (if cold
+                 (let ((origin (current-buffer))
+                       (origin-window (selected-window))
+                       (commands org-agenda-custom-commands)
+                       (agenda-files org-agenda-files))
+                   (orgx-denote-warm-buffers-and-run
+                    files
+                    (lambda ()
+                      (if (buffer-live-p origin)
+                          (let ((org-agenda-custom-commands commands)
+                                (org-agenda-files agenda-files)
+                                (orgx-denote--files-cache cache))
+                            (if (window-live-p origin-window)
+                                (with-selected-window origin-window
+                                  (with-current-buffer origin
+                                    (funcall orig-fn arg keys restriction)))
+                              (with-current-buffer origin
+                                (funcall orig-fn arg keys restriction))))
+                        (display-warning 'orgx-denote
+                                         "Agenda cancelled: the originating buffer was killed"
+                                         :warning)))
+                    :label key-str))
+               (funcall orig-fn arg keys restriction)))))
       (funcall orig-fn arg keys restriction))))
 
 (advice-add 'org-agenda :around #'orgx-denote--agenda-dispatcher-advice)
@@ -707,7 +1204,10 @@ With prefix ARG, scans `org-agenda-files' instead."
         (org-mode))))
   buf)
 
-(advice-add 'org-get-agenda-file-buffer :filter-return #'orgx-denote--ensure-agenda-file-buffer-mode)
+(unless (advice-member-p #'orgx--ensure-agenda-file-buffer-mode
+                         'org-get-agenda-file-buffer)
+  (advice-add 'org-get-agenda-file-buffer :filter-return
+              #'orgx-denote--ensure-agenda-file-buffer-mode))
 
 
 ;;; Capture template integration
@@ -731,9 +1231,8 @@ contains a `denote:ID' link to it."
 (defun orgx-denote--file-title (file)
   "Return the `#+title:' of FILE, falling back to its base name."
   (with-temp-buffer
-    (insert-file-contents file nil 0 2048)
-    (org-mode)
-    (or (car (alist-get "TITLE" (org-collect-keywords '("TITLE"))
+    (insert-file-contents file nil 0 orgx-denote--frontmatter-read-limit)
+    (or (car (alist-get "TITLE" (orgx-denote--parse-frontmatter-keywords '("TITLE"))
                         nil nil #'string-equal))
         (file-name-base file))))
 
