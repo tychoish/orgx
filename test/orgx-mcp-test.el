@@ -105,8 +105,25 @@ Signal an error carrying the handler's error message on failure."
             (should (string-match-p ":CREATED:  \\[[0-9-]+ [A-Za-z]+ [0-9:]+\\]" text))
             (should (string-match-p "^some body$" text)))
           (orgx-mcp-capture-run (list 'file f) "TODO bare")
-          (should (string-match-p "^\\*+ TODO bare\n:PROPERTIES:\n:CREATED:.*\n:END:\n"
+          (should (string-match-p "^\\*+ TODO bare\n:PROPERTIES:\n:CREATED:.*\n:CUSTOM_ID: bare\n:END:\n"
                                   (with-temp-buffer (insert-file-contents f) (buffer-string)))))
+      (when-let* ((b (find-buffer-visiting f)))
+        (with-current-buffer b (set-buffer-modified-p nil))
+        (kill-buffer b))
+      (delete-file f))))
+
+(ert-deftest orgx-mcp-capture-fills-and-uniquifies-test ()
+  (let ((f (make-temp-file "orgx-capture" nil ".org")))
+    (unwind-protect
+        (progn
+          (orgx-mcp-capture-run (list 'file f) "TODO same" (make-string 100 ?a))
+          (orgx-mcp-capture-run (list 'file f) "TODO same" "A long paragraph with several words that should wrap neatly when captured into an org task buffer for later reading.")
+          (with-temp-buffer
+            (insert-file-contents f)
+            (should (search-forward ":CUSTOM_ID: same-2" nil t))
+            (should (search-forward ":CUSTOM_ID: same" nil t))
+            (goto-char (point-min))
+            (should (re-search-forward "A long paragraph[^\n]*\n[^\n]*reading\." nil t))))
       (when-let* ((b (find-buffer-visiting f)))
         (with-current-buffer b (set-buffer-modified-p nil))
         (kill-buffer b))

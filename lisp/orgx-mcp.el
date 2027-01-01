@@ -172,10 +172,21 @@ just before the entry is finalized."
                  (save-excursion
                    (save-restriction
                      (widen)
-                     (dolist (pair `((,h-token . ,heading) (,b-token . ,body-str)))
+                     (let (heading-marker)
+                       (dolist (pair `((,h-token . ,heading) (,b-token . ,body-str)))
                        (goto-char (point-min))
                        (when (and (cdr pair) (search-forward (car pair) nil t))
-                         (replace-match (cdr pair) t t))))))))
+                         (replace-match (cdr pair) t t)
+                         (when (equal (car pair) h-token)
+                           (setq heading-marker (point-marker)))))
+                     (when heading-marker
+                       (goto-char heading-marker)
+                       (org-back-to-heading t)
+                       (when (org-get-todo-state)
+                         (orgx-fill-custom-ids :scope 'subtree :only-todo t))
+                       (save-restriction
+                         (org-narrow-to-subtree)
+                         (orgx-fill-buffer)))))))))
     (let ((org-capture-templates
            `(("_" "" entry ,target ,content
               :immediate-finish t :kill-buffer t :prepend t
