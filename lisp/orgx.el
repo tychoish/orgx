@@ -1432,6 +1432,7 @@ packages also extend."
                                    'org-get-agenda-file-buffer)))
     (advice-add 'org-get-agenda-file-buffer :filter-return
                 #'orgx-denote--ensure-agenda-file-buffer-mode))
+  (advice-remove 'org-store-log-note #'orgx--fill-log-note)
   (remove-hook 'org-open-link-functions #'orgx-open-custom-id-slug-fallback)
   (orgx-refile-agent-disable)
   (orgx-refile-denote-disable))
@@ -1453,6 +1454,7 @@ packages also extend."
   "Centrally initialize and wire orgx features, templates, and agenda integration."
   (interactive)
   (orgx-global--apply-settings)
+  (advice-add 'org-store-log-note :before #'orgx--fill-log-note)
   (orgx-add-notes-to-agenda)
   (orgx--enable-advice)
   (add-hook 'org-mode-hook #'orgx--setup-modules-once)
@@ -1739,6 +1741,15 @@ visiting buffer when buffer text changed and DRY-RUN is nil.  Returns
               (revert-buffer t t t))))
         (list :file path :changed changed :result result)))))
 
+(defun orgx--fill-log-note (&rest _)
+  "Fill Org prose in the current log note before insertion."
+  (save-excursion
+    (seq-do (lambda (paragraph)
+              (goto-char (org-element-property :begin paragraph))
+              (org-fill-element))
+            (reverse (org-element-map (org-element-parse-buffer)
+                         'paragraph #'identity)))))
+
 (defun orgx-entry-log-note (note &optional pos)
   "Record NOTE in the entry at POS using Org's native LOGBOOK facility.
 Preserve the entry's TODO state and body, and do not open a note editor."
@@ -1753,7 +1764,8 @@ Preserve the entry's TODO state and body, and do not open a note editor."
                  (string-lines note))
     (user-error "Log note cannot contain a standalone :END: line"))
   (orgx--with-entry pos
-    (let ((org-log-into-drawer "LOGBOOK")
+    (let ((fill-column fill-column)
+          (org-log-into-drawer "LOGBOOK")
           (org-log-note-purpose purpose)
           (org-log-note-effective-time (current-time))
           (org-log-note-state state)
@@ -1765,7 +1777,9 @@ Preserve the entry's TODO state and body, and do not open a note editor."
           (org-note-abort nil))
       (unwind-protect
           (with-temp-buffer
+            (let ((delay-mode-hooks t)) (org-mode))
             (insert note)
+            (orgx--fill-log-note)
             (cl-letf (((symbol-function 'org-log-into-drawer)
                        (lambda () "LOGBOOK")))
               (org-store-log-note)))
