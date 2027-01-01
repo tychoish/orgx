@@ -124,13 +124,11 @@ NAME may carry suffixes added by `org-refile-get-location'."
     (save-excursion
       (save-restriction
         (widen)
-        (goto-char (point-min))
-        (let (headings)
-          (while (re-search-forward org-heading-regexp nil t)
-            (push (cons (string-join (org-get-outline-path t) "/")
-                        (line-beginning-position))
-                  headings))
-          (nreverse headings))))))
+        (org-map-entries
+         (lambda ()
+           (cons (string-join (org-get-outline-path t) "/")
+                 (line-beginning-position)))
+         t nil)))))
 
 (defun orgx-refile-denote--read-heading (file)
   "Prompt for a heading in FILE.

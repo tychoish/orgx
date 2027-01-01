@@ -14,6 +14,8 @@
             (insert "* Contents :TOC:\n* One\n* Two\n"))
           (with-temp-file (expand-file-name "docs/plain.org" dir)
             (insert "* No toc here\n"))
+          (with-temp-file (expand-file-name "docs/src.org" dir)
+            (insert "* Real heading\n#+begin_src elisp\n;; * Fake :TOC:\n#+end_src\n"))
           (cl-letf (((symbol-function 'orgx-toc-update-file) #'ignore))
             (should (equal (mapcar #'file-name-nondirectory (orgx-toc-update-directory dir))
                            '("README.org")))))

@@ -26,9 +26,16 @@
 
 (defun orgx-toc--has-toc-p (file)
   "Return non-nil when FILE contains a `:TOC:' heading."
+  (require 'org)
+  (require 'org-element)
   (with-temp-buffer
     (insert-file-contents file)
-    (re-search-forward "^\\*+[ \t]+.*:TOC.*:" nil t)))
+    (delay-mode-hooks (org-mode))
+    (org-element-map (org-element-parse-buffer 'headline) 'headline
+      (lambda (hl)
+        (seq-some (lambda (tag) (string-prefix-p "TOC" tag))
+                  (org-element-property :tags hl)))
+      nil t)))
 
 ;;;###autoload
 (defun orgx-toc-update-directory (dir)
