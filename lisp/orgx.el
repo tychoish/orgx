@@ -894,6 +894,14 @@ Shrinking only changes how tables are displayed, never the buffer text."
   :type 'boolean
   :group 'orgx)
 
+(defcustom orgx-defer-table-shrink t
+  "When non-nil, defer table shrinking until the buffer is displayed.
+Avoids scanning and measuring tables in background buffers opened by
+agenda warming or bulk operations.  In batch mode, shrinking still runs
+immediately when `orgx-shrink-tables' is non-nil."
+  :type 'boolean
+  :group 'orgx)
+
 (defcustom orgx-table-shrink-width 40
   "Display width of shrunk Org table columns in `orgx-mode' buffers.
 Columns whose content is wider than this are shrunk to it.  Columns with
@@ -958,13 +966,30 @@ Only the display changes.  Widths are `orgx-table-shrink-width'."
         (org-table-map-tables #'orgx--shrink-table-at-point t)))
     (setq orgx--tables-shrunk t)))
 
-(defun orgx--enable-table-shrink ()
-  "Shrink tables per `orgx-shrink-tables'."
-  (when (and orgx-shrink-tables (derived-mode-p 'org-mode))
+(defun orgx--shrink-tables-on-display (&optional _frame)
+  "Shrink tables once the current buffer is displayed in a window."
+  (when (and orgx-shrink-tables
+             (not orgx--tables-shrunk)
+             (derived-mode-p 'org-mode)
+             (get-buffer-window (current-buffer) t))
+    (remove-hook 'window-buffer-change-functions
+                 #'orgx--shrink-tables-on-display t)
     (orgx-table-shrink-wide-columns)))
 
+(defun orgx--enable-table-shrink ()
+  "Shrink tables per `orgx-shrink-tables', deferring unshown buffers."
+  (when (and orgx-shrink-tables (derived-mode-p 'org-mode))
+    (if (and orgx-defer-table-shrink
+             (not noninteractive)
+             (not (get-buffer-window (current-buffer) t)))
+        (add-hook 'window-buffer-change-functions
+                  #'orgx--shrink-tables-on-display nil t)
+      (orgx-table-shrink-wide-columns))))
+
 (defun orgx--disable-table-shrink ()
-  "Expand tables shrunk by `orgx-mode'."
+  "Expand tables shrunk by `orgx-mode' and remove any deferred hook."
+  (remove-hook 'window-buffer-change-functions
+               #'orgx--shrink-tables-on-display t)
   (when orgx--tables-shrunk
     (org-table-expand (point-min) (point-max))
     (setq orgx--tables-shrunk nil)))
@@ -1013,7 +1038,6 @@ Activates `orgx-command-map' under \\`C-c o'."
       (progn
         (unless orgx--setup-done
           (orgx-setup))
-        (orgx-refresh-todo-faces)
         (orgx--set-up-buffer))
     (orgx--tear-down-buffer)))
 
@@ -1245,7 +1269,9 @@ Return t on success, or signal `user-error' describing the problem."
     (org-agenda-columns-add-appointments-to-effort-sum . t)
     (org-agenda-compact-blocks . t)
     (org-agenda-default-appointment-duration . 60)
-    (org-agenda-inhibit-startup . nil)
+    (org-agenda-inhibit-startup . t)
+    (org-agenda-dim-blocked-tasks . nil)
+    (org-agenda-ignore-properties . (stats))
     (org-agenda-mouse-1-follows-link . t)
     (org-agenda-use-time-grid . t)
     (org-agenda-skip-deadline-if-done . nil)
@@ -1335,6 +1361,7 @@ packages also extend."
   (advice-add 'org-agenda-goto-mouse :around #'orgx--ad-org-agenda-goto-mouse)
   (advice-add 'org-link-open-as-file :around #'orgx-link-github-line-support)
   (advice-add 'org-table--shrink-field :filter-args #'orgx--ad-table-shrink-field)
+  (advice-remove 'org-get-agenda-file-buffer #'orgx-denote--ensure-agenda-file-buffer-mode)
   (advice-add 'org-get-agenda-file-buffer :filter-return #'orgx--ensure-agenda-file-buffer-mode)
   (add-hook 'org-open-link-functions #'orgx-open-custom-id-slug-fallback)
   (orgx-refile-agent-enable)
@@ -1361,6 +1388,12 @@ packages also extend."
   (advice-remove 'org-link-open-as-file #'orgx-link-github-line-support)
   (advice-remove 'org-table--shrink-field #'orgx--ad-table-shrink-field)
   (advice-remove 'org-get-agenda-file-buffer #'orgx--ensure-agenda-file-buffer-mode)
+  (when (and (featurep 'orgx-denote)
+             (fboundp 'orgx-denote--ensure-agenda-file-buffer-mode)
+             (not (advice-member-p #'orgx-denote--ensure-agenda-file-buffer-mode
+                                   'org-get-agenda-file-buffer)))
+    (advice-add 'org-get-agenda-file-buffer :filter-return
+                #'orgx-denote--ensure-agenda-file-buffer-mode))
   (remove-hook 'org-open-link-functions #'orgx-open-custom-id-slug-fallback)
   (orgx-refile-agent-disable)
   (orgx-refile-denote-disable))

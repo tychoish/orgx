@@ -255,6 +255,19 @@ Other tests may leave `orgx-mode-turn-on' on the hook."
       (should (= 0 (orgx-test--hidden-chars)))
       (should-not orgx--tables-shrunk))))
 
+(ert-deftest orgx-table-shrink-deferred-when-unshown-test ()
+  (orgx-test--with-table orgx-test--wide-table
+    (let ((noninteractive nil)
+          (orgx-defer-table-shrink t))
+      (orgx-mode 1)
+      (should (= 0 (orgx-test--hidden-chars)))
+      (should-not orgx--tables-shrunk)
+      (should (memq #'orgx--shrink-tables-on-display
+                    window-buffer-change-functions))
+      (orgx-mode -1)
+      (should-not (memq #'orgx--shrink-tables-on-display
+                        window-buffer-change-functions)))))
+
 (ert-deftest orgx-table-shrink-teardown-expands-test ()
   (orgx-test--with-table orgx-test--wide-table
     (orgx-mode 1)
