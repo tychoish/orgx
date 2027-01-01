@@ -89,5 +89,48 @@
         (kill-buffer b))
       (delete-file f))))
 
+(ert-deftest orgx-set-heading-ids-targeted-and-safe-test ()
+  (orgx-custom-id-test--with-org
+   (concat "* TODO Alpha Task\n"
+           "* TODO Beta Task\n"
+           ":PROPERTIES:\n:ID: keep-beta\n:END:\n"
+           "* TODO Dup\n* TODO Dup\n")
+   (let ((res (orgx-set-heading-ids
+               '((:heading "Alpha Task" :id "alpha-slug")
+                 (:heading "Beta Task" :id "new-beta")))))
+     (should (equal (plist-get (nth 0 res) :status) 'set))
+     (should (equal (plist-get (nth 0 res) :id) "alpha-slug"))
+     (should (equal (plist-get (nth 1 res) :status) 'existing))
+     (should (equal (plist-get (nth 1 res) :id) "keep-beta")))
+   (should-error (orgx-set-heading-ids '((:heading "Missing" :id "x")))
+                 :type 'user-error)
+   (should-error (orgx-set-heading-ids '((:heading "Dup" :id "dup-id")))
+                 :type 'user-error)
+   (should-error (orgx-set-heading-ids '((:heading "Alpha Task" :id "keep-beta"))
+                                       :overwrite t)
+                 :type 'user-error)))
+
+(ert-deftest orgx-set-heading-ids-in-file-dry-run-and-apply-test ()
+  (let ((f (make-temp-file "orgx-sid-" nil ".org" "* TODO First\n* TODO Second\n")))
+    (unwind-protect
+        (progn
+          (let ((dry (orgx-set-heading-ids-in-file
+                      f '((:heading "First")) :dry-run t)))
+            (should-not (plist-get dry :changed))
+            (should (equal (plist-get (car (plist-get dry :results)) :id) "first")))
+          (let ((applied (orgx-set-heading-ids-in-file
+                          f '((:heading "First" :id "first-custom")))))
+            (should (plist-get applied :changed))
+            (should (equal (plist-get (car (plist-get applied :results)) :id)
+                           "first-custom")))
+          (with-temp-buffer
+            (insert-file-contents f)
+            (should (string-match-p ":ID:.*first-custom" (buffer-string)))
+            (should-not (string-match-p ":ID:.*second" (buffer-string)))))
+      (when-let* ((b (find-buffer-visiting f)))
+        (with-current-buffer b (set-buffer-modified-p nil))
+        (kill-buffer b))
+      (delete-file f))))
+
 (provide 'orgx-custom-id-test)
 ;;; orgx-custom-id-test.el ends here

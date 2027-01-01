@@ -949,6 +949,41 @@ with :id (string or nil) and :plan (the link)."
                                        (list :heading (car pair) :custom_id (cdr pair)))
                                      (plist-get res :assigned))))))
 
+(mcpkit-register-tool 'org_set_heading_ids 'orgx
+  :description "Assign ID (or CUSTOM_ID) properties to selected headings in FILE matched by exact title. Existing IDs are preserved unless OVERWRITE is true. Saves unless DRY_RUN is true; refuses buffers with unsaved changes."
+  :input-schema '(:type "object"
+                  :properties (:file (:type "string" :description "Org file to update")
+                               :entries (:type "array"
+                                         :description "Headings to assign: [{heading, id?}]"
+                                         :items (:type "object"
+                                                 :properties (:heading (:type "string" :description "Exact heading title without TODO or tags")
+                                                              :id (:type "string" :description "Optional explicit ID; slugged from heading if omitted"))
+                                                 :required ["heading"]))
+                               :property (:type "string" :description "Property to set: ID (default) or CUSTOM_ID")
+                               :overwrite (:type "boolean" :description "Replace existing property values")
+                               :dry_run (:type "boolean" :description "Return proposed IDs without modifying the file"))
+                  :required ["file" "entries"])
+  (let* ((args (hitl-plan-mcp-denull args))
+         (file (orgx-bulk--check-file (plist-get args :file)))
+         (entries (seq-map (lambda (e)
+                             (list :heading (plist-get e :heading)
+                                   :id (plist-get e :id)))
+                           (append (plist-get args :entries) nil)))
+         (res (orgx-set-heading-ids-in-file
+               file entries
+               :property (or (plist-get args :property) "ID")
+               :overwrite (eq (plist-get args :overwrite) t)
+               :dry-run (eq (plist-get args :dry_run) t))))
+    (list :file (plist-get res :file)
+          :property (plist-get res :property)
+          :changed (if (plist-get res :changed) t :false)
+          :dry_run (if (plist-get res :dry_run) t :false)
+          :results (vconcat (seq-map (lambda (r)
+                                       (list :heading (plist-get r :heading)
+                                             :id (plist-get r :id)
+                                             :status (symbol-name (plist-get r :status))))
+                                     (plist-get res :results))))))
+
 ;;; Diff-Apply Block and Review Loop Tools
 
 (defun orgx-mcp--diff-match-prop (args)

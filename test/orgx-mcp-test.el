@@ -152,7 +152,7 @@ Signal an error carrying the handler's error message on failure."
                          "org_heading_get" "org_heading_set_property"
                          "org_link_source_plan"
                          "org_heading_set_todo" "org_heading_append_note"
-                         "org_fill_file" "org_fill_custom_ids"
+                         "org_fill_file" "org_fill_custom_ids" "org_set_heading_ids"
                          "org_diff_block_status" "org_diff_block_create"
                          "orgx_diff_plan_create" "orgx_diff_plan_status"))))
 
@@ -1229,6 +1229,20 @@ Signal an error carrying the handler's error message on failure."
                                          (list :file f :only_todo t :prefix "task-"))))
         (should (eq :false (plist-get second :changed)))
         (should (= 0 (length (plist-get second :assigned))))))))
+
+(ert-deftest orgx-mcp-set-heading-ids-test ()
+  (orgx-mcp-test--with-file f "* TODO Alpha\n* TODO Beta\n"
+    (let ((res (orgx-mcp-test--call
+                "org_set_heading_ids"
+                (list :file f
+                      :entries (vector '(:heading "Alpha" :id "alpha-task"))))))
+      (should (eq t (plist-get res :changed)))
+      (should (equal "ID" (plist-get res :property)))
+      (let ((item (aref (plist-get res :results) 0)))
+        (should (equal "alpha-task" (plist-get item :id)))
+        (should (equal "set" (plist-get item :status))))
+      (should (string-match-p ":ID:.*alpha-task" (orgx-mcp-test--text f)))
+      (should-not (string-match-p "Beta\n:PROPERTIES:" (orgx-mcp-test--text f))))))
 
 (ert-deftest orgx-mcp-fill-custom-ids-refuses-modified-buffer-test ()
   (orgx-mcp-test--with-file f "* TODO Alpha\n"
