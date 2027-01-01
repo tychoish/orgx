@@ -42,17 +42,15 @@
 (require 'orgx-bulk)
 (require 'orgx-bulk-ops)
 (require 'orgx-bulk-agenda)
-(require 'orgx-bulk-buffer)
 (require 'orgx-denote)
 (require 'orgx-fill)
 (require 'orgx-custom-id)
 (require 'orgx-diff)
 (require 'orgx-maintenance)
 
-(defvar denote-directory)
-(defvar org-todo-keywords)
-(declare-function denote-directories "denote")
 (declare-function mcpkit-on-cancel "mcpkit-tasks" (fn))
+
+(defvar org-todo-keywords)
 
 (defcustom orgx-mcp-async-scan-threshold 5
   "File count at or above which `bulk_plan_create' scans asynchronously.
@@ -114,11 +112,10 @@ Falls back to the \"t\" template, then to ~/org/agentic.org."
       (list 'file (expand-file-name "~/org/agentic.org")))))
 
 (defconst orgx-mcp--capture-forbidden-body-regexp
-  (concat "^[ \t]*\\(?:#\\+begin_src\\|:PROPERTIES:\\|# Local Variables\\)"
-          "\\|^\\*+[ \t]")
-  "Body lines an agent may not capture.
-They would open a source block, add a property drawer, start a file-local
-variables block (which can run code), or start a new heading.")
+  "^[ \t]*\\(?:#\\+begin_src\\|:PROPERTIES:\\|# Local Variables\\)"
+  "Body lines an agent may not capture in addition to AST structural checks.
+They would open a source block, add a property drawer line, or start a
+file-local variables block (which can run code).")
 
 (defun orgx-mcp--capture-heading (heading)
   "Return HEADING as a safe one-line string, or signal an error.
@@ -148,7 +145,8 @@ property drawer or a file-local variables block."
         (error "`body' contains control characters"))
       (let ((case-fold-search t))
         (when (string-match-p orgx-mcp--capture-forbidden-body-regexp text)
-          (error "`body' may not contain lines starting a heading, source block, property drawer or local-variables block")))
+          (error "`body' may not contain lines starting a source block, property drawer or local-variables block")))
+      (orgx--entry-body-drawers text)
       text))))
 
 (defun orgx-mcp-capture-run (target heading &optional body-str clock-in-p)
@@ -280,9 +278,7 @@ to its own cwd."
 Matches on the denote ID in PLAN-FILE's name, so renaming the note does not
 break the match.  Return the index path if a heading was closed, else
 nil (already closed, or never captured)."
-  (let* ((base (file-name-nondirectory plan-file))
-         (id (and (string-match "\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)" base)
-                  (match-string 1 base)))
+  (let* ((id (orgx-denote--file-id plan-file))
          (agentic-file (orgx-mcp--target-file
                         (orgx-mcp-capture-target '("artt" "art" "att" "at")))))
     (unless id
@@ -329,18 +325,14 @@ Unlike `orgx-mcp--build-scope', does not walk `denote-directories'."
     (unless (or (null match) (stringp match)) (error "`match' must be a string"))
     (let ((bn (plist-get args :buffer_name)))
       (unless (or (null bn) (stringp bn)) (error "`buffer_name' must be a string")))
-    (let ((scope-type
-           (pcase scope-str
-             ("files" 'files)
-             ((or "agenda_files" "agenda-files") 'agenda-files)
-             ((or "denote" "denote_files") 'denote-files)
-             ("agenda" 'agenda)
-             (_ (error "Unknown bulk scope: %s" scope-str)))))
+    (let* ((hitl-plan-restricted t)
+           (scope-type (orgx-bulk-agenda--scope-type (list :type scope-str))))
       (list :type scope-type
             :files (pcase scope-type
                      ('files files)
-                     ('agenda-files (org-agenda-files))
-                     ('denote-files nil))
+                     ('agenda-files
+                      (orgx-bulk-agenda--scope-files (list :type 'agenda-files)))
+                     (_ nil))
             :buffer-name (plist-get args :buffer_name)
             :match match
             :from-states from-states
@@ -348,28 +340,27 @@ Unlike `orgx-mcp--build-scope', does not walk `denote-directories'."
 
 (defun orgx-mcp--build-scope (args)
   "Construct an `org-agenda' scope plist from `bulk_plan_create' ARGS."
-  (let ((scope (orgx-mcp--parse-scope-spec args)))
-    (when (eq (plist-get scope :type) 'denote-files)
-      (setq scope (plist-put scope :files (orgx-denote-files))))
+  (let* ((scope (orgx-mcp--parse-scope-spec args))
+         (scope-type (plist-get scope :type)))
+    (when (memq scope-type '(denote-files halted-denote-files))
+      (setq scope (plist-put scope :files
+                             (orgx-bulk-agenda--scope-files scope))))
     scope))
 
 (defun orgx-mcp--display-review-buffer (plan)
   "Build and display the review buffer for PLAN without selecting it."
-  (let ((buf (orgx-bulk-review plan nil)))
+  (let ((buf (hitl-plan-mcp--show plan)))
     (when (bufferp buf)
-      (display-buffer buf '(nil (inhibit-same-window . t)))
       (logx-info :cat 'orgx
                  :msg (format "Plan %s awaits review in %s"
                               (hitl-plan-id plan) (buffer-name buf))
                  :plan_id (hitl-plan-id plan)
-                 :buffer (buffer-name buf))
-      (message "orgx: plan %s awaits your review in %s"
-               (hitl-plan-id plan) (buffer-name buf)))))
+                 :buffer (buffer-name buf)))))
 
 (defun orgx-mcp--validate-bulk-plan-request (args)
   "Validate `bulk_plan_create' ARGS; return a request plist or (:error MSG).
-The request plist has :scope, :ops (parsed), :log-notes and :note.  Both
-the sync and async creation paths enforce this policy."
+The request plist has :scope, :ops (parsed), :log-notes and :note.  Used by
+the async creation path to mirror `hitl-plan-mcp-create' validation."
   (hitl-plan-mcp--guard
     (let* ((hitl-plan-restricted t)
            (scope (orgx-mcp--parse-scope-spec args))
@@ -381,8 +372,6 @@ the sync and async creation paths enforce this policy."
            (raw-ops (cadr checked))
            (log-notes (hitl-plan-mcp--parse-log-notes
                        (plist-get args :log_notes))))
-      (unless raw-ops
-        (error "At least one operation in `ops' is required"))
       (when (and (eq log-notes 'one) (null note))
         (error "`note' is required when log_notes is `one'"))
       (list :scope scope
@@ -439,9 +428,7 @@ rather than signalling.  The plan is origin `mcp' (untrusted); its review
 buffer is displayed without taking focus.  The request is first checked
 by `orgx-mcp--validate-bulk-plan-request', as on the async path."
   (hitl-plan-mcp--guard
-    (let* ((request (orgx-mcp--validate-bulk-plan-request args))
-           (_ (when-let* ((err (plist-get request :error)))
-                (error "%s" err)))
+    (let* ((hitl-plan-restricted t)
            (msg (or (plist-get args :message) (plist-get args :note)))
            (show (hitl-plan-mcp-show-p args))
            (result
@@ -466,27 +453,6 @@ by `orgx-mcp--validate-bulk-plan-request', as on the async path."
                 (buffer-modified-p buf)))
             files))
 
-(defun orgx-mcp--denote-buffer-snapshots (roots)
-  "Snapshot modified visiting Org buffers under ROOTS for a worker scan."
-  (let (snapshots)
-    (seq-do
-     (lambda (buffer)
-       (with-current-buffer buffer
-         (when (and buffer-file-name
-                    (buffer-modified-p)
-                    (string-suffix-p ".org" buffer-file-name)
-                    (seq-some (lambda (root)
-                                (and (stringp root)
-                                     (file-in-directory-p buffer-file-name root)))
-                              roots))
-           (save-restriction
-             (widen)
-             (push (cons (file-truename buffer-file-name)
-                         (buffer-substring-no-properties (point-min) (point-max)))
-                   snapshots)))))
-     (buffer-list))
-    snapshots))
-
 (defun orgx-mcp--create-async (args done)
   "Asynchronously create a plan for `bulk_plan_create' ARGS, calling DONE.
 For `scope=\"denote\"' and large file scans without unsaved open buffers,
@@ -506,16 +472,11 @@ unsaved visiting note buffers captured before dispatch."
         (if (not use-async)
             (funcall done nil (orgx-mcp--create args))
           (let ((show (hitl-plan-mcp-show-p args))
-                (denote-dirs (cond
-                              ((and (fboundp 'denote-directories)
-                                    (ignore-errors (denote-directories))))
-                              ((boundp 'denote-directory)
-                               (if (listp denote-directory)
-                                   denote-directory
-                                 (list denote-directory))))))
+                (denote-dirs (orgx-denote-roots)))
             (orgx-mcp--run-batch-elisp-async
              '(progn
                 (require 'org)
+                (require 'orgx)
                 (require 'orgx-bulk)
                 (require 'orgx-bulk-ops)
                 (require 'orgx-bulk-agenda)
@@ -526,12 +487,7 @@ unsaved visiting note buffers captured before dispatch."
                        (roots (plist-get input :denote-dirs))
                        (scope (copy-sequence (plist-get input :scope)))
                        (files (if (eq (plist-get scope :type) 'denote-files)
-                                  (seq-mapcat
-                                   (lambda (d)
-                                     (when (and (stringp d) (file-directory-p d))
-                                       (seq-filter #'file-regular-p
-                                                   (directory-files-recursively d "\\.org\\'"))))
-                                   roots)
+                                  (orgx-denote-files-in-roots roots)
                                 (plist-get scope :files))))
                   (when (eq (plist-get scope :type) 'denote-files)
                     (orgx-bulk-agenda--visit-snapshots files (plist-get input :snapshots)))
@@ -556,7 +512,7 @@ unsaved visiting note buffers captured before dispatch."
                    :log-notes-default orgx-bulk-log-notes
                    :denote-dirs denote-dirs
                    :snapshots (when (eq scope-type 'denote-files)
-                                (orgx-mcp--denote-buffer-snapshots denote-dirs))))))))))
+                                (orgx-bulk-agenda--denote-buffer-snapshots denote-dirs))))))))))
 
 (mcpkit-register-tool 'bulk_ops 'orgx
   :description "List registered orgx-bulk operations with their keys, queueability, and argument schemas."
@@ -664,8 +620,6 @@ file-local variables are ignored."
            (enable-local-variables nil)
            (enable-dir-local-variables nil)
            (res (orgx-entry-update-in-file file (car target) (cdr target) fn)))
-      (when (eq (car target) :line)
-        (setq res (plist-put res :identity (list :line (cdr target)))))
       (append res (list :status (cond ((plist-get res :error) "partial-failure")
                                       ((eq t (plist-get res :blocked)) "blocked")
                                       ((eq t (plist-get res :partial_failure)) "partial-failure")
@@ -704,22 +658,6 @@ ARGS gives either `:match_property' and `:match_value', or `:line'."
       (unless (integerp line)
         (user-error "Give line, or match_property and match_value"))
       (cons :line line))))
-
-(defun orgx-link-source-plan (position plan-id plan-title ensure-id)
-  "Point the heading at POSITION to the denote plan PLAN-ID named PLAN-TITLE.
-Set its PLAN property to a denote link.  When ENSURE-ID is non-nil,
-first give the heading an ID property if it has none.  Return a plist
-with :id (string or nil) and :plan (the link)."
-  (unless (and (stringp plan-id)
-               (string-match-p "\\`[A-Za-z0-9=_-]+\\'" plan-id))
-    (user-error "Invalid plan_id: %S" plan-id))
-  (let ((link (format "[[denote:%s][%s]]" plan-id
-                      (replace-regexp-in-string
-                       "\\[" "(" (replace-regexp-in-string "\\]" ")" plan-title)))))
-    (orgx--with-entry position
-      (let ((id (if ensure-id (org-id-get-create) (org-entry-get (point) "ID"))))
-        (orgx-entry-set-property "PLAN" link (point))
-        (list :id id :plan link)))))
 
 (mcpkit-register-tool 'org_link_source_plan 'orgx
   :description "Link a source heading to a denote plan: set PLAN to [[denote:plan_id][plan_title]] and, unless ensure_id is false, give it a stable ID. Select the heading by line, or by match_property and match_value."
@@ -919,11 +857,14 @@ with :id (string or nil) and :plan (the link)."
                                :column (:type "integer" :description "Fill column, defaults to 72")
                                :dry_run (:type "boolean" :description "Report whether the file would change without writing"))
                   :required ["file"])
-  (let ((res (orgx-fill-file (plist-get args :file)
-                             (plist-get args :column)
-                             (eq (plist-get args :dry_run) t))))
-    (list :file (plist-get res :file)
-          :changed (if (plist-get res :changed) t :false))))
+  (orgx-mcp--entry-guard
+    (orgx-mcp--string-args args '(:file))
+    (let* ((file (orgx-bulk--check-file (plist-get args :file)))
+           (res (orgx-fill-file file
+                                (plist-get args :column)
+                                (eq (plist-get args :dry_run) t))))
+      (list :file (plist-get res :file)
+            :changed (if (plist-get res :changed) t :json-false)))))
 
 (mcpkit-register-tool 'org_fill_custom_ids 'orgx
   :description "Assign slugged CUSTOM_ID properties to headings in FILE that lack one. Saves unless DRY_RUN is true; refuses buffers with unsaved changes."
@@ -934,20 +875,21 @@ with :id (string or nil) and :plan (the link)."
                                :prefix (:type "string" :description "Optional prefix for generated IDs")
                                :dry_run (:type "boolean" :description "Return proposed IDs without modifying the file"))
                   :required ["file"])
-  (let* ((args (hitl-plan-mcp-denull args))
-         (file (orgx-bulk--check-file (plist-get args :file)))
-         (res (orgx-fill-custom-ids-in-file
-               file
-               :scope (or (plist-get args :scope) "file")
-               :only-todo (eq (plist-get args :only_todo) t)
-               :prefix (plist-get args :prefix)
-               :dry-run (eq (plist-get args :dry_run) t))))
-    (list :file (plist-get res :file)
-          :changed (if (plist-get res :changed) t :false)
-          :dry_run (if (plist-get res :dry_run) t :false)
-          :assigned (vconcat (mapcar (lambda (pair)
-                                       (list :heading (car pair) :custom_id (cdr pair)))
-                                     (plist-get res :assigned))))))
+  (orgx-mcp--entry-guard
+    (orgx-mcp--string-args args '(:file))
+    (let* ((file (orgx-bulk--check-file (plist-get args :file)))
+           (res (orgx-fill-custom-ids-in-file
+                 file
+                 :scope (or (plist-get args :scope) "file")
+                 :only-todo (eq (plist-get args :only_todo) t)
+                 :prefix (plist-get args :prefix)
+                 :dry-run (eq (plist-get args :dry_run) t))))
+      (list :file (plist-get res :file)
+            :changed (if (plist-get res :changed) t :json-false)
+            :dry_run (if (plist-get res :dry_run) t :json-false)
+            :assigned (vconcat (mapcar (lambda (pair)
+                                         (list :heading (car pair) :custom_id (cdr pair)))
+                                       (plist-get res :assigned)))))))
 
 (mcpkit-register-tool 'org_set_heading_ids 'orgx
   :description "Assign ID (or CUSTOM_ID) properties to selected headings in FILE matched by exact title. Existing IDs are preserved unless OVERWRITE is true. Saves unless DRY_RUN is true; refuses buffers with unsaved changes."
@@ -963,26 +905,26 @@ with :id (string or nil) and :plan (the link)."
                                :overwrite (:type "boolean" :description "Replace existing property values")
                                :dry_run (:type "boolean" :description "Return proposed IDs without modifying the file"))
                   :required ["file" "entries"])
-  (let* ((args (hitl-plan-mcp-denull args))
-         (file (orgx-bulk--check-file (plist-get args :file)))
-         (entries (seq-map (lambda (e)
-                             (list :heading (plist-get e :heading)
-                                   :id (plist-get e :id)))
-                           (append (plist-get args :entries) nil)))
-         (res (orgx-set-heading-ids-in-file
-               file entries
-               :property (or (plist-get args :property) "ID")
-               :overwrite (eq (plist-get args :overwrite) t)
-               :dry-run (eq (plist-get args :dry_run) t))))
-    (list :file (plist-get res :file)
-          :property (plist-get res :property)
-          :changed (if (plist-get res :changed) t :false)
-          :dry_run (if (plist-get res :dry_run) t :false)
-          :results (vconcat (seq-map (lambda (r)
-                                       (list :heading (plist-get r :heading)
-                                             :id (plist-get r :id)
-                                             :status (symbol-name (plist-get r :status))))
-                                     (plist-get res :results))))))
+  (orgx-mcp--entry-guard
+    (let* ((file (orgx-bulk--check-file (plist-get args :file)))
+           (entries (seq-map (lambda (e)
+                               (list :heading (plist-get e :heading)
+                                     :id (plist-get e :id)))
+                             (append (plist-get args :entries) nil)))
+           (res (orgx-set-heading-ids-in-file
+                 file entries
+                 :property (or (plist-get args :property) "ID")
+                 :overwrite (eq (plist-get args :overwrite) t)
+                 :dry-run (eq (plist-get args :dry_run) t))))
+      (list :file (plist-get res :file)
+            :property (plist-get res :property)
+            :changed (if (plist-get res :changed) t :json-false)
+            :dry_run (if (plist-get res :dry_run) t :json-false)
+            :results (vconcat (seq-map (lambda (r)
+                                         (list :heading (plist-get r :heading)
+                                               :id (plist-get r :id)
+                                               :status (symbol-name (plist-get r :status))))
+                                       (plist-get res :results)))))))
 
 ;;; Diff-Apply Block and Review Loop Tools
 

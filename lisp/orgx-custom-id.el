@@ -232,8 +232,8 @@ return results without modifying the buffer."
                (seq-do (lambda (item)
                          (when (eq (plist-get item :status) 'set)
                            (goto-char (plist-get item :marker))
-                           (org-entry-put (point) property
-                                          (plist-get item :id))))
+                           (orgx-entry-set-property
+                            property (plist-get item :id) (point))))
                        plan)))))
       (seq-do (lambda (item)
                 (when-let* ((m (plist-get item :marker)))

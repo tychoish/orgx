@@ -108,6 +108,9 @@
                  :type 'user-error)
    (should-error (orgx-set-heading-ids '((:heading "Alpha Task" :id "keep-beta"))
                                        :overwrite t)
+                 :type 'user-error)
+   (should-error (orgx-set-heading-ids '((:heading "Alpha Task" :id "bad\n:END:\n* Evil"))
+                                       :overwrite t)
                  :type 'user-error)))
 
 (ert-deftest orgx-set-heading-ids-in-file-dry-run-and-apply-test ()

@@ -194,7 +194,10 @@ Signal an error carrying the handler's error message on failure."
   (orgx-mcp-test--with-file f "* TODO a\n* TODO b\n* DONE c\n"
     (let ((reviewed nil)
           (org-agenda-files (list f)))
-      (cl-letf (((symbol-function 'orgx-bulk-review) (lambda (plan &rest _) (push plan reviewed))))
+      (cl-letf (((symbol-function 'hitl-plan-review)
+                 (lambda (plan &rest _)
+                   (push plan reviewed)
+                   (current-buffer))))
         ;; Reject `each' log_notes over MCP (hitl reports failures as (:error MSG)).
         (should (string-match-p
                  "each"
@@ -226,7 +229,10 @@ Signal an error carrying the handler's error message on failure."
   (orgx-mcp-test--with-file f "* TODO a\n"
     (let ((reviewed nil)
           (org-agenda-files (list f)))
-      (cl-letf (((symbol-function 'orgx-bulk-review) (lambda (plan &rest _) (push plan reviewed))))
+      (cl-letf (((symbol-function 'hitl-plan-review)
+                 (lambda (plan &rest _)
+                   (push plan reviewed)
+                   (current-buffer))))
         (dolist (show '(nil :json-false))
           (orgx-mcp-test--call
            "bulk_plan_create"
@@ -729,7 +735,8 @@ Signal an error carrying the handler's error message on failure."
 (defmacro orgx-mcp-test--with-fill-file (var content &rest body)
   "Bind VAR to a temp org file holding CONTENT and run BODY, then clean up."
   (declare (indent 2))
-  `(let ((,var (make-temp-file "orgx-fill-" nil ".org" ,content)))
+  `(let* ((,var (make-temp-file "orgx-fill-" nil ".org" ,content))
+          (orgx-bulk-mcp-allowed-files (list ,var)))
      (unwind-protect
          (progn ,@body)
        (when-let* ((buf (find-buffer-visiting ,var)))
@@ -770,25 +777,32 @@ Signal an error carrying the handler's error message on failure."
 (ert-deftest orgx-mcp-fill-file-unchanged-test ()
   (orgx-mcp-test--with-fill-file f "* Heading\nshort text\n"
     (let ((res (orgx-mcp-test--call "org_fill_file" (list :file f))))
-      (should (eq (plist-get res :changed) :false)))
+      (should (eq (plist-get res :changed) :json-false)))
     (should (equal (orgx-mcp-test--read f) "* Heading\nshort text\n"))))
 
 (ert-deftest orgx-mcp-fill-file-idempotent-test ()
   (orgx-mcp-test--with-fill-file f (concat orgx-mcp-test--long "\n")
     (orgx-mcp-test--call "org_fill_file" (list :file f))
     (let ((res (orgx-mcp-test--call "org_fill_file" (list :file f))))
-      (should (eq (plist-get res :changed) :false)))))
+      (should (eq (plist-get res :changed) :json-false)))))
 
 (ert-deftest orgx-mcp-fill-file-missing-file-test ()
   (let ((missing (expand-file-name "orgx-fill-does-not-exist.org" temporary-file-directory)))
-    (should-error (orgx-mcp-test--call "org_fill_file" (list :file missing)))))
+    (should (plist-get (orgx-mcp-test--call "org_fill_file" (list :file missing)) :error))))
+
+(ert-deftest orgx-mcp-fill-file-rejects-unlisted-file-test ()
+  (orgx-mcp-test--with-fill-file f (concat orgx-mcp-test--long "\n")
+    (let ((orgx-bulk-mcp-allowed-files nil))
+      (should (string-match-p
+               "File not allowed"
+               (plist-get (orgx-mcp-test--call "org_fill_file" (list :file f)) :error))))))
 
 (ert-deftest orgx-mcp-fill-file-refuses-modified-buffer-test ()
   (orgx-mcp-test--with-fill-file f (concat orgx-mcp-test--long "\n")
     (with-current-buffer (find-file-noselect f)
       (insert "unsaved ")
       (should (buffer-modified-p)))
-    (should-error (orgx-mcp-test--call "org_fill_file" (list :file f)))
+    (should (plist-get (orgx-mcp-test--call "org_fill_file" (list :file f)) :error))
     (should (equal (orgx-mcp-test--read f) (concat orgx-mcp-test--long "\n")))))
 
 (ert-deftest orgx-mcp-fill-file-reverts-visiting-buffer-test ()
@@ -1217,7 +1231,7 @@ Signal an error carrying the handler's error message on failure."
   (orgx-mcp-test--with-file f "* TODO Alpha\n* Plain Beta\n* TODO Alpha\n"
     (let ((dry (orgx-mcp-test--call "org_fill_custom_ids"
                                     (list :file f :only_todo t :prefix "task-" :dry_run t))))
-      (should (eq :false (plist-get dry :changed)))
+      (should (eq :json-false (plist-get dry :changed)))
       (should (eq t (plist-get dry :dry_run)))
       (should (= 2 (length (plist-get dry :assigned))))
       (should (equal (orgx-mcp-test--text f) "* TODO Alpha\n* Plain Beta\n* TODO Alpha\n")))
@@ -1227,7 +1241,7 @@ Signal an error carrying the handler's error message on failure."
       (should (= 2 (length (plist-get res :assigned))))
       (let ((second (orgx-mcp-test--call "org_fill_custom_ids"
                                          (list :file f :only_todo t :prefix "task-"))))
-        (should (eq :false (plist-get second :changed)))
+        (should (eq :json-false (plist-get second :changed)))
         (should (= 0 (length (plist-get second :assigned))))))))
 
 (ert-deftest orgx-mcp-set-heading-ids-test ()
@@ -1242,13 +1256,18 @@ Signal an error carrying the handler's error message on failure."
         (should (equal "alpha-task" (plist-get item :id)))
         (should (equal "set" (plist-get item :status))))
       (should (string-match-p ":ID:.*alpha-task" (orgx-mcp-test--text f)))
-      (should-not (string-match-p "Beta\n:PROPERTIES:" (orgx-mcp-test--text f))))))
+      (should-not (string-match-p "Beta\n:PROPERTIES:" (orgx-mcp-test--text f))))
+    (let ((err (orgx-mcp-test--call
+                "org_set_heading_ids"
+                (list :file f
+                      :entries (vector '(:heading "Missing" :id "missing-id"))))))
+      (should (plist-get err :error)))))
 
 (ert-deftest orgx-mcp-fill-custom-ids-refuses-modified-buffer-test ()
   (orgx-mcp-test--with-file f "* TODO Alpha\n"
     (with-current-buffer (find-file-noselect f)
       (insert "unsaved\n"))
-    (should-error (orgx-mcp-test--call "org_fill_custom_ids" (list :file f)))))
+    (should (plist-get (orgx-mcp-test--call "org_fill_custom_ids" (list :file f)) :error))))
 
 (ert-deftest orgx-mcp-diff-block-status-and-create-test ()
   (let* ((dir (make-temp-file "orgx-mcp-diff-" t))
