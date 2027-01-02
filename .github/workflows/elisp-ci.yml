@@ -35,14 +35,6 @@ jobs:
           linters: "byte-compile checkdoc package-lint"
           required-linters: "byte-compile checkdoc package-lint"
 
-      - name: Run ERT Tests
-        uses: tychoish/elisp-ci@main
-        with:
-          elpaish: true
-          load-paths: "lisp test"
-          test-files: "test/*-test.el"
-          dependencies: "mcpkit sprite hitl ob-go ob-rust agent-shell-queue denote"
-
       - name: Measure Code Coverage
         uses: tychoish/elisp-ci/coverage@main
         with:
